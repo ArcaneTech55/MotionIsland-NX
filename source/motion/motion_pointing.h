@@ -1,0 +1,117 @@
+// WuhuMotion NX: when a sample was taken, and where the controller points on the screen.
+// Copyright (C) 2026 WuhuMotion NX contributors. GPL-3.0-only.
+#pragma once
+#include "motion_fusion.h"
+
+namespace pointing {
+// Samples come over the radio three at a time, every 15 ms; a frame lasts 16.7. The newest sample a frame finds is
+// therefore between 0 and 15 ms old, another age every frame, and a steady movement looks uneven. The controller's own
+// sample count gives an even clock; the least delay ever seen between it and the console's clock ties the two together.
+struct SampleAge {
+  double device = 0;  // s, the time covered by all samples so far
+  double least = 0;   // s, console clock minus device clock, at the quickest arrival
+  bool started = false;
+  void Take(float dt) { device += dt; }
+  // After a batch was taken in at `now` (s).
+  void Arrived(double now) {
+    const double off = now - device;
+    if (!started || off < least || off > least + 0.25) least = off, started = true;  // the last: a gap or a new controller
+    else least += std::min(off - least, 2e-6);  // the clocks run apart by some parts in a hundred thousand
+  }
+  float Age(double now) const { return started ? static_cast<float>(std::clamp(now - device - least, 0.0, 0.030)) : 0.0f; }
+};
+
+// Takes the tremor out of a pointer that is held still and nothing else. The filter opens with the speed the gyro
+// measures, which is known at once: however fast the hand, the pointer is never more than about kLag behind.
+struct Steady {
+  float x = 0, y = 0;
+  bool on = false;
+  static constexpr float kStill = 2.5f;                       // Hz, for a hand at rest
+  static constexpr float kLag = 0.0021f;                      // rad: 0.12 degrees
+  void Update(float toX, float toY, float speed, float dt) {  // the target; speed in rad/s
+    const float open = 6.2831853f * kStill + speed / kLag;
+    const float k = on ? 1.0f - std::exp(-open * dt) : 1.0f;
+    x += (toX - x) * k;
+    y += (toY - y) * k;
+    on = true;
+  }
+};
+
+// The pointer is a ray from the hand through the screen's plane. `home` turns the room so that the TV is straight
+// ahead; it is a turn about the vertical only, so up and down always come from gravity and cannot drift. Nothing here
+// ever flows back into the attitude.
+struct Pointer {
+  fusion::V3 axis{0, 1, 0};  // in the hand, level when centred: the tip of a remote, the back of a console held upright
+  fusion::Quat home;
+  float heading = 0;         // of `home`, left positive
+  float pitch = 0;           // rad, height of the screen's centre as seen from the hand
+  float calm = 0, onScreen = 0;
+  bool placed = false, chosen = false;  // centred at all; by the player, or proved by use
+  float x = 0, y = 0;                   // where it points now; the screen's edges are 1
+  float aheadX = 0, aheadY = 0;         // the same when the picture is seen, steadied: what the game is given
+  Steady steady;
+
+  void SetHeading(float h) {
+    heading = fusion::Wrap(h);
+    home = fusion::Turned({0, 0, -heading});
+  }
+  static void Angles(const fusion::Quat& q, fusion::V3 axis, float& h, float& p) {
+    const fusion::V3 d = fusion::Rotate(q, axis);
+    h = std::atan2(-d.x, d.y);
+    p = std::asin(std::clamp(d.z, -1.0f, 1.0f));
+  }
+  void Centre(const fusion::Quat& q, bool byPlayer, bool anyGrip) {
+    const fusion::V3 up = fusion::Back(q, {0, 0, 1});
+    float grip = std::atan2(-up.y, std::fabs(up.z));  // turned by this about x, the tip would be level
+    if (!byPlayer && !anyGrip) grip = std::clamp(grip, -0.35f, 0.35f);  // it may be lying anywhere yet
+    axis = {0, std::cos(grip), up.z < 0 ? -std::sin(grip) : std::sin(grip)};
+    // Straight ahead of the tip but level, also with the wrist rolled; upright there is no such direction.
+    const fusion::V3 tip = fusion::Rotate(q, {0, 1, 0});
+    const float flat = std::sqrt(tip.x * tip.x + tip.y * tip.y);
+    if (byPlayer && flat > 0.5f) axis = fusion::Back(q, {tip.x / flat, tip.y / flat, 0});
+    float h = 0;
+    Angles(q, axis, h, pitch);
+    SetHeading(h);
+    if (!byPlayer && !anyGrip) pitch = 0;
+    placed = true;
+    chosen = byPlayer;
+    calm = onScreen = 0;
+    steady.on = false;
+  }
+  // The ray through the plane of the screen, in units of its half width and half height.
+  void Project(const fusion::Quat& q, float yawSpan, float pitchSpan, float& outX, float& outY) const {
+    const fusion::V3 d = fusion::Rotate(fusion::Turned({-pitch, 0, 0}) * home * q, axis);
+    // Beside or behind the player there is no such point; from 80 degrees on it stays far off the screen on that side.
+    const float ahead = std::max(d.y, 0.17f);
+    outX = std::clamp(d.x / ahead / std::tan(yawSpan), -5.0f, 5.0f);
+    outY = std::clamp(-d.z / ahead / std::tan(pitchSpan), -5.0f, 5.0f);
+  }
+  // `ahead`: seconds from the last sample until the picture is seen. The spans: radians from the centre to an edge.
+  void Update(const fusion::Tracker& t, float dt, float yawSpan, float pitchSpan, float ahead) {
+    const fusion::Quat q = t.Attitude();
+    // Just connected, the controller may have been pointing anywhere: until the pointer has been in use, the edge comes
+    // to a calm hand beside the screen. From then on the centre is the player's, and nothing drags it.
+    if (!chosen) {
+      float h = 0, p = 0;
+      Angles(q, axis, h, p);
+      const float offH = fusion::Wrap(h - heading), offP = p - pitch;
+      calm = fusion::Norm(t.rest.slow - t.bias) < 0.06f ? calm + dt : 0.0f;
+      if (std::fabs(offH) < yawSpan && std::fabs(offP) < pitchSpan && (onScreen += dt) > 3.0f) chosen = true;
+      if (calm > 0.3f && std::fabs(p) < 0.8f) {
+        const float k = std::min(dt * 1.5f, 1.0f), most = 1.05f;
+        SetHeading(heading + (offH - std::clamp(offH, -most * yawSpan, most * yawSpan)) * k);
+        pitch += (offP - std::clamp(offP, -most * pitchSpan, most * pitchSpan)) * k;
+      }
+    }
+    Project(q, yawSpan, pitchSpan, x, y);
+    float toX = x, toY = y;
+    Project(t.Ahead(ahead, dt, 0.1f), yawSpan, pitchSpan, toX, toY);
+    // A turn about the ray itself does not move the pointer.
+    const float along = fusion::Dot(t.rate, axis);
+    const float speed = std::sqrt(std::max(fusion::Dot(t.rate, t.rate) - along * along, 0.0f));
+    steady.Update(toX, toY, speed, dt);
+    aheadX = steady.x;
+    aheadY = steady.y;
+  }
+};
+}  // namespace pointing
