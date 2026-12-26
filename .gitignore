@@ -18,3 +18,14 @@
 __pycache__/
 /pack/
 /dist/
+*.nds
+*.nsp
+*.xci
+*.keys
+*.sav
+/sd-card/
+/PROGRESS-*.md
+/tools/motion-bench/.cache/
+/tools/motion-bench/results.txt
+/source/*/projects/*/address_map.last_run.csv
+/source/tooling/pgo/
