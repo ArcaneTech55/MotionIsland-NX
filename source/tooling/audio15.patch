@@ -1,0 +1,143 @@
+--- a/build/wiicompiled-fpscr/runtime/src/hle/audio/audio.cpp
++++ b/build/wiicompiled-fpscr/runtime/src/hle/audio/audio.cpp
+@@ -388,8 +388,11 @@
+ }
+ PPC_NATIVE_OVERRIDE(80099970, DSPAssertTask_80099970, uint32_t, (uint32_t taskPtr), (taskPtr));
+ 
+-void Audio_HLE_Tick(CpuContext* ctx, uint32_t deltaMicros)
+-{
++// Only the scheduler can return directly to a runnable sound thread. During a
++// load or a deferred interrupt there may be no next poll for a long time.
++static void TickAudio(CpuContext* ctx, uint32_t deltaMicros, bool scheduler)
++{
++    bool interleave = false;
+     const auto pdTickStart = std::chrono::steady_clock::now();
+     struct PdTickTimer {
+         std::chrono::steady_clock::time_point start;
+@@ -420,33 +423,30 @@
+             const double bytesPerSecond = static_cast<double>(sampleRate) * kAudioChannels * kBytesPerSample;
+             const double blockDuration = static_cast<double>(length) / bytesPerSecond;
+ 
+-            // Hard proportional backpressure control:
+-            // Target buffer depth: ~70ms. Safe ceiling: ~90ms. Ticks from the hosted sound thread do not
+-            // wait for the game, so 45 ms are enough there and sounds follow the picture sooner (the
+-            // Switch's device takes about 21 ms at a time).
++            // Compare the audio clock with the device after including time owed.
++            // A late frame used to look like starvation even when the next burst
++            // already covered it, advancing AX another 15% over that interval.
+             const bool hosted = OsHostThread::OwnsAudioTicks();
+-            const double fill = hosted ? 0.045 : 0.070, drain = hosted ? 0.065 : 0.100, full = hosted ? 0.095 : 0.130;
+-            // When queued audio exceeds the safe ceiling, throttle accumulation so the buffer never
+-            // inflates or overflows, preventing dropped samples and crunchy audio.
++            // Time owed counts as well, so this keeps 1.4's 67 ms in the device: a scene that loads needs them.
++            const double target = hosted ? 0.055 : 0.087;
++            const double full = hosted ? 0.095 : 0.130;
++            const double elapsed = static_cast<double>(deltaMicros) / 1'000'000.0;
+             const int queued = AudioBackend::Instance().GetQueuedBytes();
+             if (queued >= 0) {
+-                const double queuedSeconds = static_cast<double>(queued) / bytesPerSecond;
+-                if (queuedSeconds >= full) {
+-                    // Output queue is fully populated; do NOT advance accumulator past blockDuration
+-                    if (g_ai.accumulatorSeconds > blockDuration) {
+-                        g_ai.accumulatorSeconds = blockDuration;
+-                    }
++                const double buffered = static_cast<double>(queued) / bytesPerSecond;
++                interleave = scheduler && !hosted && buffered >= 0.032;
++                if (buffered >= full) {
++                    g_ai.accumulatorSeconds = std::min(g_ai.accumulatorSeconds, blockDuration);
+                 } else {
+-                    double rateAdjustment = 1.0;
+-                    if (queuedSeconds > drain) {
+-                        rateAdjustment = 0.85; // Drain smoothly
+-                    } else if (queuedSeconds < fill) {
+-                        rateAdjustment = 1.15; // Refill to avoid starvation
+-                    }
+-                    g_ai.accumulatorSeconds += (static_cast<double>(deltaMicros) / 1'000'000.0) * rateAdjustment;
++                    // Don't chase the device's individual reads. Correct drift
++                    // progressively, retaining the fast refill after a long gap.
++                    const double error = target - (buffered + g_ai.accumulatorSeconds + elapsed);
++                    const double adjust = std::clamp(error - std::clamp(error, -0.008, 0.008),
++                                                     -0.0375, 0.0375) * 4.0;
++                    g_ai.accumulatorSeconds += elapsed * (1.0 + adjust);
+                 }
+             } else {
+-                g_ai.accumulatorSeconds += static_cast<double>(deltaMicros) / 1'000'000.0;
++                g_ai.accumulatorSeconds += elapsed;
+             }
+ 
+             if (g_ai.tickActive) {
+@@ -483,6 +483,18 @@
+ 
+     int blocksCompleted = 0;
+     while (true) {
++        // AX posts nonblocking messages. Give the scheduler a chance to run the
++        // sound thread before a long frame overflows its four-message queue.
++        // All time still owed stays in the accumulator. Keep the emergency
++        // drain for low queues, loads and explicit host ticks.
++        if (interleave && blocksCompleted == 3) {
++            std::lock_guard<std::mutex> lock(g_ai.mutex);
++            if (g_ai.accumulatorSeconds >= blockDuration) {
++                g_axYieldPending = true;
++                PerfDiag::NoteAxTickYield();
++            }
++            break;
++        }
+         if (blocksCompleted > 0 && g_tickUntil != std::chrono::steady_clock::time_point{}) {
+             // Inside game code: wait for the mixer here, not in JoinMix, which has no time limit.
+             bool late = false;
+@@ -620,6 +632,11 @@
+ 
+ } // namespace
+ 
++void Audio_HLE_Tick(CpuContext* ctx, uint32_t deltaMicros)
++{
++    TickAudio(ctx, deltaMicros, false);
++}
++
+ bool Audio_HLE_YieldPending()
+ {
+     return g_axYieldPending;
+@@ -651,7 +668,7 @@
+         return;
+     }
+     MusicAttenuation::TickGuest();
+-    Audio_HLE_Tick(ctx, static_cast<uint32_t>(ConsumeAudioPollDeltaMicros()));
++    TickAudio(ctx, static_cast<uint32_t>(ConsumeAudioPollDeltaMicros()), true);
+ }
+ 
+ extern "C" bool WsportsOnGuestThread();
+--- a/build/wiicompiled-fpscr/runtime/src/hle/audio/ax_mix.cpp
++++ b/build/wiicompiled-fpscr/runtime/src/hle/audio/ax_mix.cpp
+@@ -968,7 +968,8 @@
+     // being mixed right now (ax_mix_guest_help) instead of only spinning. The locked wait after it
+     // stays the authoritative path.
+     void JoinMixSpin() {
+-        const uint64_t deadline = armGetSystemTick() + kJoinSpinTicks;
++        if (!m_mixInFlight.load(std::memory_order_acquire)) return;
++        uint64_t deadline = armGetSystemTick() + kJoinSpinTicks;
+         MixSplit* split = GuestHelpEnabled() ? m_split.load(std::memory_order_acquire) : nullptr;
+         while (m_mixInFlight.load(std::memory_order_acquire) && armGetSystemTick() < deadline) {
+             if (split != nullptr) {
+@@ -982,6 +983,8 @@
+                     g_splitStats[11].fetch_add(armGetSystemTick() - start, std::memory_order_relaxed);
+                     g_splitStats[10].fetch_add(mixed, std::memory_order_relaxed);
+                     t_onMixWorker = wasMixThread;
++                    // Helping is work, not waiting: the limit counts from the last voice.
++                    deadline = armGetSystemTick() + kJoinSpinTicks;
+                     continue;
+                 }
+             }
+@@ -1913,9 +1916,10 @@
+ #endif
+     }
+ 
+-    // 19.2 MHz system counter: 300 us on the guest side, 500 us on the idle mix core.
+-    static constexpr uint64_t kJoinSpinTicks = 19'200'000ull * 300 / 1'000'000;
+-    static constexpr uint64_t kWorkerSpinTicks = 19'200'000ull * 500 / 1'000'000;
++    // Both workers share their cores with GX. Only spin long enough for a
++    // back-to-back handoff. The locked condition waits still own completion.
++    static constexpr uint64_t kJoinSpinTicks = 19'200'000ull * 60 / 1'000'000;
++    static constexpr uint64_t kWorkerSpinTicks = 19'200'000ull * 35 / 1'000'000;
+ 
+     void ReportMixWorkerFailure(const char* what) {
+         if (m_loggedMixWorkerFailure.exchange(true, std::memory_order_relaxed)) {
