@@ -4,6 +4,29 @@ Versions 1.2 and later are this fork's. 1.1 and 1.0 are upstream's ([Sports Coll
 "PC" and "simulated" mean measured in the PC test build or in simulation. Unless a line says otherwise, nothing after 1.1 has been
 confirmed by measurements on a console.
 
+## Version 2.0, both games
+
+The stall is reproduced and its cure is tested, on a PC; that it was behind the hangs on the console still has to be confirmed there.
+
+- **Freezes, slow controls and hangs from a lost radio packet.** The Joy-Cons' motion reports were read with libnx's
+  `hidGetSixAxisSensorStates`, which starts over until the numbers of all 16 reports follow one another. One lost report leaves a gap for 80 ms,
+  or for ever if the Joy-Con goes silent after it. The sensor thread span there with the lock the game's thread needs. In all three crash reports
+  of 1.9 it was inside that function. The games now read the list themselves (`sensor_reader.h`), once, and bridge a gap. In a test with the
+  same threads and lock and 10 % loss, the old read gave 161 of 240 frames and stalls of 280 ms; the new one 240 and none.
+  `motion.txt`, written when the game is left, says how many reports were lost
+- **Crash handler.** Four threads ran without thread-local storage, the watchdog among them. A fault there crashed the crash handler too, and
+  the report hid the first cause. They have it now, and `last_error.txt` names the place of a crash and the right version
+- **Speed**: memory under a texture that is copied to in every frame was hashed anew in every frame. That is left out where it cannot matter; it
+  was 4 % of the game thread's work in Resort's menus (PC). The first `speed.txt` from a console, 1.9 at 1785 MHz: 60 FPS with 0.4 to 1 % late
+  pictures. Its busiest thread needs about 14.6 M cycles a frame in Archery; stock clocks give 17.0, so 60 FPS there is likely on average and
+  not in the heaviest moments
+- **Motion simplified.** The gyro is taken at its word: its rest rate is measured when the Joy-Con lies still and nowhere else. The correction by
+  gravity in the hand and the drift remembered from another day (`joycons.cfg`) are gone; the file may be deleted. The acceleration goes to the
+  game as measured; only a faulty sensor's offset is still taken off. Recentring works as before
+- **Pointer**: one filter that opens with the speed of the hand, in place of two Kalman filters and a third behind them. Half-way through a small
+  move it is 9 ms late instead of 13 with a normal hand, 12 instead of 21 with a shaky one. The price: held still it moves more, 0.93 pixels a
+  frame instead of 0.60, and 2.9 instead of 1.5 with a shaky hand
+
 ## Version 1.9, both games
 
 Measured in simulations and in the PC test build; feel, drift and flicker still have to be confirmed on a console.

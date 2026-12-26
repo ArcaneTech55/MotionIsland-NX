@@ -15,10 +15,12 @@ Results and recordings go to `/switch/wuhumotion-lab`. They hold sensor values o
 
 ## In the games
 
-- [ ] **New in 1.9, drift remembered**: lay both Joy-Cons on a table for five seconds in the game, play, leave, start again. Is there a
-      `joycons.cfg` beside the game with a line for each? Does the direction hold better from the start than in 1.8?
+- [ ] **New in 2.0, freezes**: play for an hour, also some metres away or with a hand over the Joy-Con, so that packets are lost. Does the game
+      still freeze or stop? If it does, please send `last_error.txt` and the crash report. `motion.txt`, written when you leave, says how many
+      reports were lost
+- [ ] **New in 2.0, Joy-Con asleep**: let one fall asleep in the middle of a sport, wait ten seconds, wake it. Does the game run on?
 - [ ] **New in 1.9, flicker**: which sport and which surface still flickers, and is it always there or only the first time?
-- [ ] **New in 1.9, pointer**: small moves between two buttons, compared with 1.8
+- [ ] **New in 2.0, pointer**: small moves between two buttons, compared with 1.9. Is it calm enough for a shaky hand?
 - [ ] **Joy-Cons and players**, the main change of 1.8. Two pairs: is each right one the remote and its left one the Nunchuk, and do the
       lights match the players on the screen? Let one pair fall asleep and wake it. Put the console to sleep and wake it. Take a pair apart with
       SL and SR held for a second, and join it again

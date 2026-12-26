@@ -59,8 +59,8 @@ Compared in `tools/motion-bench` on simulated hands in six sports with the error
 | Version 1.5 | 3.1° | 20.6° | 7.9° |
 | Version 1.6 | 2.1° | 3.7° | 6.7° |
 | Versions 1.7 and 1.8 | 2.1° | 3.7° | 9.2° |
-| **Version 1.9** | **2.1°** | **3.6°** | **7.9°** |
-| **Version 1.9, a Joy-Con measured before** | **1.8°** | **3.2°** | **1.7°** |
+| Version 1.9 | 2.1° | 3.6° | 7.9° |
+| **Version 2.0** | **2.1°** | **3.7°** | **9.2°** |
 
 The libraries ran with default settings close to them, not tuned for these movements, so this is a reason for a choice and not a verdict
 on them. The system's own fusion cannot be simulated. WuhuMotion Lab shows and records it beside ours.
@@ -73,17 +73,21 @@ on them. The system's own fusion cannot be simulated. WuhuMotion Lab shows and r
 - A hand cannot keep accelerating: over time its velocity stays small. That turns the accelerometer into a gravity reference **during**
   movement. The faster the hand turns, the less it counts.
 - An accelerometer at its limit (8 g) says little, and is trusted accordingly.
-- This reference may not touch the heading, which gravity cannot show. Of the gyro's drift it corrects a little (`kByGravity`), and only on the two
-  axes where gravity would show a turn: a tilt the gyro reports and gravity does not see is drift. About the vertical a slow aim and drift look the
-  same, and nothing is learnt there. Not in fast movements, and never with a faulty accelerometer. 1.7 and 1.8 did not do this at all.
+- This reference may not touch the heading, which gravity cannot show, nor the gyro's drift. Drift is measured at rest and nowhere else, so no
+  way of moving the hand is ever taken for a sensor error. 1.9 corrected a little of it by gravity.
 - `Solve` collects calm moments in different poses and solves gravity and offset directly. It is for badly calibrated sensors.
 
 `Rest` measures drift, and only when the Joy-Con lies still: for 1.5 s the rate is below 5 °/s, hardly noisy, does not sway, gravity does not
 tilt by 0.13 degrees, and the system agrees (`hidIsSixAxisSensorAtRest`). Simulated hands, however steady, never passed in ten minutes for
 each case; on a table it takes 1.5 s and is right to 0.013 °/s.
 
-`joycon_memory.h` keeps that measurement for each Joy-Con in `joycons.cfg` and gives it to the filter the next time (`Know`): near the truth, but
-not sure, so that a new measurement replaces it at once. The game's thread never waits for the system or the card; a background thread does that.
+The acceleration goes to the game as measured. Only when the accelerometer has proved to be faulty is its offset taken off.
+
+## Reading the sensor
+
+`sensor_reader.h` reads the system's list of the last 16 reports. libnx's own function starts over until all of them follow one another, so one
+packet lost on the radio holds it for 80 ms, and for good if the Joy-Con then goes silent. Here a gap ends nothing: `SampleClock` gives the
+report after it the time of the missing ones.
 
 ## Players
 
@@ -102,7 +106,7 @@ A sport may set "forward" itself, but only within half a second of a press of A 
 `SampleAge` compares each sample's own clock with its arrival. The smallest delay seen is the radio's; anything above it is waiting.
 `Tracker::Ahead` turns the attitude forward by that age. It follows the rate and how the rate changes, since a straight line is off by a quarter
 of a degree after 15 ms in a cut. A braking hand comes to a stop there and is never turned back.
-Rates and accelerations go to the game unchanged.
+Rates and accelerations are not turned forward.
 
 ## Pointing
 
@@ -110,16 +114,11 @@ The pointer is where a ray from the controller meets the screen's plane (`tan`, 
 any grip and at once. The controller's own orientation is never changed by the pointer, so a paddle
 cannot lock at the edge of the screen.
 
-**Tremble.** A hand trembles 7 to 12 times a second. Up to 1.7 the pointer's filter opened with the speed of that tremble, and leading the
-pointer made it twice as large. `Steady` tells the two apart by direction: over a tenth of a second a tremble adds up to nothing, a movement
-does not. It learns how strong the tremble usually is; what clearly exceeds it opens the filter within one sample. The lead is given in full
-only to a hand that surely moves.
-
-Since 1.9 `Hand` works before it. Two Kalman filters side by side, one for a hand that stands and one for a hand that moves, each follow place,
-speed and the tremble as a swinging of its own; how well each foretells the next sample decides which counts. `Steady` then sees the movement
-without most of the tremble, and need not wait as long. What it still trails by is given back in part, in the direction of the movement.
+**Tremble.** A hand trembles 7 to 12 times a second. `Steady` is one low-pass that opens with the speed of the hand, averaged over a tremble,
+because a tremble goes nowhere. It learns how strong the tremble usually is; what clearly exceeds it opens the filter within one sample. The lead
+grows with the same speed, so a tremble is not led.
 
 **Ahead of the screen.** The pointer is led by 8 ms (25 in 1.7). More would hide more of a TV's delay, and overshoot when the hand stops:
-with a shaky hand in the simulation up to 21 pixels in 1.7, 8 now. `pointer_ahead` changes it.
+with a shaky hand in the simulation up to 21 pixels in 1.7, 9 now. `pointer_ahead` changes it.
 
 There was a sensor bar mode in 1.6, with the right Joy-Con's infrared camera. It lagged on a real Switch and was removed.

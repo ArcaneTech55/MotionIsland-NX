@@ -43,4 +43,5 @@ Measured in the PC test build with the same thread layout, in million cycles per
 | Resort, Swordplay Showdown | 9.27 | 7.43 (−20 %) |
 
 Budget at the Switch's stock 1020 MHz: 17.0 M cycles per frame. The ARM cores need more cycles than a PC for the same work: older console
-logs show 18 to 28 M in heavy scenes. No recording of 1.5 or later on a console exists yet; `speed.txt` (`speed_report18.h`) is there to change that.
+logs show 18 to 28 M in heavy scenes. The first `speed.txt` (`speed_report18.h`) from a console, 1.9 at 1785 MHz, gives about
+14.6 M in Archery, 13.4 M in the menus and 9.2 M in Cycling, on average; the busiest single seconds need 24 to 27 M.
