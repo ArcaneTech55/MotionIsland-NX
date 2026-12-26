@@ -58,7 +58,9 @@ Compared in `tools/motion-bench` on simulated hands in six sports with the error
 | GamepadMotionHelpers | 3.9° | 9.5° | 33.2° |
 | Version 1.5 | 3.1° | 20.6° | 7.9° |
 | Version 1.6 | 2.1° | 3.7° | 6.7° |
-| **Versions 1.7 and 1.8** | **2.1°** | **3.7°** | **9.2°** |
+| Versions 1.7 and 1.8 | 2.1° | 3.7° | 9.2° |
+| **Version 1.9** | **2.1°** | **3.6°** | **7.9°** |
+| **Version 1.9, a Joy-Con measured before** | **1.8°** | **3.2°** | **1.7°** |
 
 The libraries ran with default settings close to them, not tuned for these movements, so this is a reason for a choice and not a verdict
 on them. The system's own fusion cannot be simulated. WuhuMotion Lab shows and records it beside ours.
@@ -71,12 +73,17 @@ on them. The system's own fusion cannot be simulated. WuhuMotion Lab shows and r
 - A hand cannot keep accelerating: over time its velocity stays small. That turns the accelerometer into a gravity reference **during**
   movement. The faster the hand turns, the less it counts.
 - An accelerometer at its limit (8 g) says little, and is trusted accordingly.
-- This reference may not touch the heading, nor the gyro's drift. Gravity cannot show the first, and a hand can imitate the second.
+- This reference may not touch the heading, which gravity cannot show. Of the gyro's drift it corrects a little (`kByGravity`), and only on the two
+  axes where gravity would show a turn: a tilt the gyro reports and gravity does not see is drift. About the vertical a slow aim and drift look the
+  same, and nothing is learnt there. Not in fast movements, and never with a faulty accelerometer. 1.7 and 1.8 did not do this at all.
 - `Solve` collects calm moments in different poses and solves gravity and offset directly. It is for badly calibrated sensors.
 
 `Rest` measures drift, and only when the Joy-Con lies still: for 1.5 s the rate is below 5 °/s, hardly noisy, does not sway, gravity does not
 tilt by 0.13 degrees, and the system agrees (`hidIsSixAxisSensorAtRest`). Simulated hands, however steady, never passed in ten minutes for
 each case; on a table it takes 1.5 s and is right to 0.013 °/s.
+
+`joycon_memory.h` keeps that measurement for each Joy-Con in `joycons.cfg` and gives it to the filter the next time (`Know`): near the truth, but
+not sure, so that a new measurement replaces it at once. The game's thread never waits for the system or the card; a background thread does that.
 
 ## Players
 
@@ -108,7 +115,11 @@ pointer made it twice as large. `Steady` tells the two apart by direction: over 
 does not. It learns how strong the tremble usually is; what clearly exceeds it opens the filter within one sample. The lead is given in full
 only to a hand that surely moves.
 
+Since 1.9 `Hand` works before it. Two Kalman filters side by side, one for a hand that stands and one for a hand that moves, each follow place,
+speed and the tremble as a swinging of its own; how well each foretells the next sample decides which counts. `Steady` then sees the movement
+without most of the tremble, and need not wait as long. What it still trails by is given back in part, in the direction of the movement.
+
 **Ahead of the screen.** The pointer is led by 8 ms (25 in 1.7). More would hide more of a TV's delay, and overshoot when the hand stops:
-in the simulation up to 20 pixels in 1.7, 13.5 now. `pointer_ahead` changes it.
+with a shaky hand in the simulation up to 21 pixels in 1.7, 8 now. `pointer_ahead` changes it.
 
 There was a sensor bar mode in 1.6, with the right Joy-Con's infrared camera. It lagged on a real Switch and was removed.

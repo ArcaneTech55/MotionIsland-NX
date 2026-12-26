@@ -4,6 +4,23 @@ Versions 1.2 and later are this fork's. 1.1 and 1.0 are upstream's ([Sports Coll
 "PC" and "simulated" mean measured in the PC test build or in simulation. Unless a line says otherwise, nothing after 1.1 has been
 confirmed by measurements on a console.
 
+## Version 1.9, both games
+
+Measured in simulations and in the PC test build; feel, drift and flicker still have to be confirmed on a console.
+
+- **Pointer quicker in small moves**, and calmer at the same time. The movement and the tremble of the hand are now followed as two things of
+  their own (`pointing::Hand`), so the filter no longer has to wait to tell them apart. Half-way through a small move it is 13 ms late instead of
+  20 with a normal hand, 21 instead of 29 with a shaky one; held still it moves 12 to 18 % less
+- **Drift is remembered.** What was measured on a Joy-Con that lay still is written to `joycons.cfg` and used the next time that Joy-Con is
+  picked up. Three simulated minutes in the hand end 1.7 degrees off instead of 9.2. The file holds a hash of the Joy-Con's address and three
+  numbers; it may be deleted
+- **Drift in the hand**: what gravity proves is corrected a little again, on the two axes where it can. A slow aim looks different to gravity, and
+  is as safe as in 1.8 (tested). With a faulty accelerometer nothing is learnt that way
+- **Missing surfaces**: both games ran with a setting that leaves a surface out of the picture until its pipeline is ready, so it flickered in.
+  The frame now waits for it, 30 ms at most and once for each. A shader the console has never seen still takes longer, and is left out as before
+- Benchmark: the simulated gyro lost slow turns to a rounding error, so some pointer figures given for 1.7 and 1.8 were wrong. Corrected below
+  and in the README
+
 ## Version 1.8, both games
 
 Measured in simulations and in the PC test build; feel and speed still have to be confirmed on a console.
@@ -13,9 +30,9 @@ Measured in simulations and in the PC test build; feel and speed still have to b
   another order. SL and SR held for a second split or join a pair. The players menu no longer opens at the start (`players_menu 1`); hold +
   for 1.5 s as before
 - **Only the remote recentres.** With a pair, a click of the Nunchuk's stick no longer moves the centre
-- **Pointer** rewritten: it separates the movement that is meant from the tremble of the hand by its direction. Standing still it moves a third
-  less with a normal hand and a quarter as much with a shaky one, and it overshoots less. It is led by 8 ms instead of 25. The price:
-  14 ms more delay in moves of a few degrees
+- **Pointer** rewritten: it separates the movement that is meant from the tremble of the hand by its direction. Standing still it moves
+  about a quarter as much (corrected in 1.9), and it overshoots less. It is led by 8 ms instead of 25. The price: some 28 ms more delay in
+  small moves (14 was given here first, wrongly)
 - **Direction between two samples** follows how the hand speeds up, brakes and curves, not a straight line (`Tracker::Ahead`)
 - **Sound stops when the game does.** Leaving waits for the game and writes the saves; the music went on meanwhile. The sound output was
   never closed either, so each game started from the homebrew menu left one open behind

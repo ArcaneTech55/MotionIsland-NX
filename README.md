@@ -16,7 +16,7 @@ processor. It is not an emulator. [What this fork adds](#upstream-and-this-fork)
 > your own disc. Do not share the NROs you build: they contain translated game code.
 
 > [!NOTE]
-> **Status of 1.8:** builds, and passes its simulations and PC tests, some of them inside the running games. How it plays and how fast it
+> **Status of 1.9:** builds, and passes its simulations and PC tests, some of them inside the running games. How it plays and how fast it
 > runs have **not yet been confirmed on a Switch**. [docs/HARDWARE-TESTS.md](docs/HARDWARE-TESTS.md) lists what is open. Reports are welcome.
 
 ## Features
@@ -27,7 +27,8 @@ processor. It is not an emulator. [What this fork adds](#upstream-and-this-fork)
 - Every player has a filter, a centre and a recentring click of their own. Where someone stands, where the console stands and what the
   others do makes no difference
 - An error-state Kalman filter follows each Joy-Con's orientation, gyro drift **and accelerometer error** together
-- Gyro drift is only measured while a Joy-Con verifiably lies still. A movement is never taken for drift
+- Gyro drift is measured while a Joy-Con verifiably lies still, and **remembered for each Joy-Con** until the next time you play. In the hand only
+  what gravity proves is corrected. A slow aim is never taken for drift
 - Sensors are read on a thread of their own every 4 ms, independent of the frame rate, and no sample is dropped or used twice
 - Direction and pointer are brought forward to the moment the game reads them, so the age of a radio packet does not show as lag or jitter
 - The pointer is a real ray through the screen's plane, from the gyro alone. No sensor bar is needed or supported. It tells the movement
@@ -43,7 +44,8 @@ processor. It is not an emulator. [What this fork adds](#upstream-and-this-fork)
 **Speed, picture and sound** (mostly versions 1.2 to 1.5 of this work, see the [changelog](CHANGELOG.md))
 - Native replacements for the hottest routines of Swordplay Showdown, checked against the translated code
 - Sound on a host thread of its own, disc reads and saves in the background
-- Ordered texture and palette updates; shaders for every known pipeline compiled in advance
+- Ordered texture and palette updates; shaders for every known pipeline compiled in advance; a surface that is not ready is waited for
+  instead of left out
 - `speed.txt` beside each game says after a session how fast every sport ran on your console
 
 **WuhuMotion Lab**, a small stand-alone test program, shows what a Joy-Con really reports and records it for analysis.
@@ -52,30 +54,37 @@ processor. It is not an emulator. [What this fork adds](#upstream-and-this-fork)
 
 Everything in this table was measured **on a PC**, in simulation or in the PC test build. Console results will be added when there are any.
 
-| What | 1.7 | 1.8 |
-|---|---:|---:|
-| Pointer held still by a normal hand, movement per frame (1920x1080) | 1.05 px | **0.68 px** |
-| The same, a shaky hand | 7.30 px | **1.71 px** |
-| Pointer past the target after a quick move, normal hand: mean / worst | 2.0 / 20.0 px | **1.3 / 13.5 px** |
-| Delay of the pointer in moves of a few degrees, normal hand | **8 ms** | 22 ms |
-| Direction of a sword at the moment of the read, cuts (RMS) | 1.25° | **1.12°** |
-| Wii Sports' own code: distance from where the hand points, mean / 95 % | 0.62° / 2.68° | **0.33° / 0.86°** |
-| Boxing and leaning in Baseball, same movements | | identical |
-| 98 simulated swings: seen by tennis' first test / its stricter second one | 98 / 89 | 98 / 87 |
-| Joy-Cons joining, splitting, sleeping, returning in another order: 12 stories, 4 ways the system can behave, both games | | 96 of 96 right |
-| Code in the Switch build, Resort / Wii Sports | 50.0 / 31.4 MB | **45.7 / 30.0 MB** |
-
-The paddle and the sword of Resort still have exactly the Joy-Con's angle, as since 1.7 (14° off on average before).
-
-**What got worse, and what did not get better.** The calmer pointer is 14 ms later in small moves. It is also led by 8 ms instead of 25: that
-takes about a third off the overshoot, but on a TV that needs 33 ms for its picture the pointer trails a quick move by a little more (1.99° instead of
-1.68° RMS). `pointer_ahead 25` in `controls.cfg` gives the old lead back. Drift in a Joy-Con that is never put down is as in 1.7: with
-0.3 °/s of drift left, 30° after three minutes. Two seconds on a table measure it, and a stick click recentres.
-
-| Simulated, three minutes without putting the Joy-Con down | 1.5 | 1.6 | 1.7 and 1.8 |
+| What | 1.7 | 1.8 | 1.9 |
 |---|---:|---:|---:|
-| Tilt error, typical Joy-Con: median / 95 % / worst | 2.12° / 3.12° / 20.6° | 0.56° / 2.11° / 3.7° | 0.61° / 2.12° / 3.7° |
-| Heading error, typical Joy-Con: mean / worst | 7.9° / 22.3° | **6.7° / 17.3°** | 9.2° / 19.9° |
+| Pointer held still by a normal hand, movement per frame (1920x1080) | 2.47 px | 0.68 px | **0.60 px** |
+| The same, a shaky hand | 7.37 px | 1.84 px | **1.51 px** |
+| Small moves, half-way: steady hand | 8 ms ahead | 13 ms late | **10 ms late** |
+| The same, normal hand | 8 ms ahead | 20 ms late | **13 ms late** |
+| The same, shaky hand | 15 ms ahead | 29 ms late | **21 ms late** |
+| Past the target after a quick move, normal hand: mean / worst | 0.7 / 6.0 px | 0.4 / 4.0 px | 0.4 / 3.9 px |
+| Heading error after three minutes in the hand, typical Joy-Con | 9.2° | 9.2° | 7.9° |
+| The same, a Joy-Con the game knows from before | | | **1.7°** |
+| Direction of a sword at the moment of the read, cuts (RMS) | 1.25° | 1.12° | **1.07°** |
+
+Measured for 1.8 and not touched since: boxing and leaning in Baseball are identical to 1.7 for the same movements; 98 of 98 simulated
+swings pass tennis' first test and 87 its stricter second one (1.7: 98 and 89); Joy-Cons joining, splitting, sleeping and returning in another
+order end up right in 96 of 96 cases. The paddle and the sword of Resort have exactly the Joy-Con's angle, as since 1.7.
+
+**A correction.** The pointer's figures for 1.7 and 1.8 published with 1.8 were partly wrong: the simulated gyro lost slow turns to a
+rounding error. The table above is from the corrected benchmark. 1.8's pointer was calmer than was claimed, and its small moves were later
+than was claimed: 28 ms behind 1.7, not 14. 1.9 takes a quarter to a third of 1.8's delay away again and is calmer still. It does not go back to 1.7's
+lead, which came with a pointer that trembled four times as much. `pointer_ahead` in `controls.cfg` leads it further if you like.
+
+**What did not get better.** With a very shaky hand single frames can still jump by about 12 px, as in 1.8. A Joy-Con the game does not know yet drifts nearly as
+in 1.8 until it has lain still for two seconds once.
+
+| Simulated, three minutes without putting the Joy-Con down | 1.5 | 1.7 and 1.8 | 1.9 | 1.9, known |
+|---|---:|---:|---:|---:|
+| Tilt error, typical Joy-Con: median / 95 % / worst | 2.12° / 3.12° / 20.6° | 0.61° / 2.12° / 3.7° | 0.52° / 2.05° / 3.6° | 0.55° / 1.84° / 3.2° |
+| Heading error, typical Joy-Con: mean / worst | 7.9° / 22.3° | 9.2° / 19.9° | 7.9° / 18.7° | **1.7° / 4.0°** |
+| Heading error, poor Joy-Con: mean | 23.5° | 27.5° | 23.7° | **5.0°** |
+
+"Known" assumes that the drift remembered from the last time is a fifth off.
 
 Run them yourself: `python tools/motion-bench/run.py`. It compares with Madgwick, Mahony, xioTechnologies' Fusion and
 GamepadMotionHelpers too. The rows about the games' code come from tests that need your disc.
@@ -187,7 +196,7 @@ python tools/motion-bench/run.py                 the simulations; needs clang++ 
 | Both ports, address maps, the first native controllers | [Alex](https://github.com/Alexgg1014) |
 | Launcher, web installer, players menu, PC builder, versions up to 1.1 | [youla](https://github.com/youlaX) and Alex |
 | Versions 1.2 to 1.5: loading, sound threads, texture ordering, native hot paths, first Kalman drift estimate | this fork |
-| Versions 1.6 to 1.8: everything in `source/motion`, WuhuMotion Lab, benchmark | this fork |
+| Versions 1.6 to 1.9: everything in `source/motion`, WuhuMotion Lab, benchmark | this fork |
 
 The commit history keeps upstream's commits as they were. This fork's work begins after `3b15c81`.
 
