@@ -411,6 +411,7 @@ struct Tracker {
   Estimator filter;
   Rest rest;
   V3 bias, rate, last;  // rad/s; `rate` without the bias, `last` the one before
+  V3 pull;              // rad/s^2, how the rate changes
   V3 force;             // g, up at rest: the acceleration without the sensor's offset
   float seconds = 0;
   // `sure`: asked when the controller seems to lie still, before its rate is taken for the rest rate.
@@ -423,6 +424,7 @@ struct Tracker {
     bias = filter.bias;
     rate = raw - bias;
     force = acc * -1.0f - filter.offset;
+    pull = dt > 0.02f || seconds <= 0 ? V3{} : (rate - last) * (1.0f / dt);
     seconds += dt;
   }
   void Update(V3 raw, V3 acc, float dt) {
@@ -430,20 +432,26 @@ struct Tracker {
   }
   Quat Attitude() const { return filter.q; }
   V3 Up() const { return Back(filter.q, {0, 0, 1}); }
-  // The attitude `ahead` seconds from the last sample. A hand that brakes will have stopped by then, so the lead shrinks
-  // with the braking and never turns a stopping hand back.
+  // The attitude `ahead` seconds from the last sample, by the rate and by how it changes: a hand is quick to speed up and
+  // to brake, and a straight line would be off by a quarter of a degree after 15 ms. A braking hand comes to a stop and
+  // is never turned back.
   Quat Ahead(float ahead, float dt, float most = 0.2f) const {
-    const float speed2 = Dot(rate, rate);
-    if (ahead <= 0 || dt <= 0 || dt > 0.02f || speed2 < 1e-8f) return filter.q;
-    const float braking = Dot(last - rate, rate) / dt;
-    float lead = ahead;
-    if (braking > 0) {
-      const float stop = speed2 / braking;
-      lead = std::min(lead, stop);
-      lead *= 1.0f - 0.5f * lead / stop;
-    }
-    if (speed2 * lead * lead > most * most) lead = most / std::sqrt(speed2);
-    return Unit(filter.q * Turned(rate * lead));
+    constexpr float kTurn = 0.030f;  // s: no hand changes its speed or its direction altogether in less
+    const float speed = Norm(rate);
+    if (ahead <= 0 || dt <= 0 || dt > 0.02f || speed < 1e-4f) return filter.q;
+    const V3 way = rate * (1.0f / speed);
+    float gain = Dot(pull, way);
+    V3 bend = pull - way * gain;                       // the part that changes the direction
+    const float turn = Norm(bend), sharp = speed / kTurn;  // none left in a hand that has stopped
+    if (turn > sharp) bend = bend * (sharp / turn);
+    gain = std::min(gain, speed / kTurn);
+    const float now = std::max(speed + gain * dt * 0.5f, 0.0f);  // a sample's rate is the mean over its time
+    float t = ahead;
+    if (gain < 0) t = std::min(t, now / -gain);
+    V3 lead = way * (now * t + 0.5f * gain * t * t) + bend * (0.5f * t * (dt + t));
+    const float far = Norm(lead);
+    if (far > most) lead = lead * (most / far);
+    return Unit(filter.q * Turned(lead));
   }
 };
 }  // namespace fusion

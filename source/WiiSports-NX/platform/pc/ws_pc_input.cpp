@@ -95,7 +95,6 @@ extern "C" int kartpad_opt(const char* key, int fallback) {
 extern "C" bool WsportsProbe(uint32_t chan, uint32_t* type) { if (chan >= g_players) return false; if (type) *type = g_nun ? 1 : 0; return true; }
 extern "C" bool WsportsOnGuestThread() { return true; }
 extern "C" int WsportsDrawDoneMode() { return 0; }
-extern "C" void WsportsNoteDiscFile(const char*) {}
 extern "C" void WsportsDrawMenu() {}
 extern "C" void WsportsUpdateCheck() {}
 extern "C" int WsportsToastLines(char (*)[64], int) { return 0; }

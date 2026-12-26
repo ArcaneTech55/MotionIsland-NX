@@ -8,15 +8,10 @@
 // conversion follows nezumiiruka (GPLv2+): a remote lying face up reads -1 g on the sensor's Z.
 // Every sign can be overridden in sdmc:/switch/wiisports/controls.cfg without rebuilding.
 //
-// Players: a menu on screen (OpenPlayerMenu) lists every controller and what it is, and sets buttons and
-// pointer speed. It opens at start with two or more controllers, and with a stick pressed together with + or -
-// for 1.5 s.
-// Grip, before the menu: pressing a stick with + or - for 1.5 s flipped between a Joy-Con pair per player
-// (remote and Nunchuk) and one Joy-Con per player. The choice stays in sdmc:/switch/wiisports/grip.cfg.
-//   One Joy-Con: no applet, it will not take a lone Joy-Con. Joy-Cons are split here and the first
-//   controller to press a button is player 1. The opposite Joy-Con joins that player as the Nunchuk; with
-//   SL + SR it is the next player instead (ClaimControllers).
-//   Pair: Joy-Cons are joined again and the system controller applet assigns players.
+// Players (source/motion/joycon_players.h): a right and a left Joy-Con are one player, Wii Remote and Nunchuk, whether
+// the system paired them or they came one by one. Nothing has to be pressed for it. Whoever drops out keeps the
+// number. Players with one Joy-Con each: the players menu (hold + for 1.5 s), or SL + SR held for a second; kept in
+// sdmc:/switch/wiisports/grip.cfg.
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -33,6 +28,7 @@
 
 #include "kpad_motion.h"
 #include "motion_fusion.h"
+#include "joycon_players.h"
 #include "motion_input.h"
 #include "motion_pointing.h"
 #include "hle_stubs.h"
@@ -78,11 +74,12 @@ struct Settings {
   int gpuHandheld = 0;  // the menu's Console tab: 0 the game's default (1.1: 460), or 307, 384 or 460 MHz handheld
   int cpuMhz = 0;  // the same tab: 0 the system's, 1224 or 1428 MHz
   int fakeMotion = 0;  // test: 1 sensors off and L or R punches, 2 real sensors but one sample a frame
-  float pointerAhead = 0.025f;  // seconds the pointer is shown ahead of the frame's read (controls.cfg pointer_ahead, in ms)
+  float pointerAhead = 0.008f;  // seconds the pointer is shown ahead of the frame's read (controls.cfg pointer_ahead, in ms)
   // The system corrects the gyro itself: 0 loosely, 1 its standard, 2 tightly. This program measures the rest rate only
   // while a Joy-Con lies still, which in an evening of play it may never do. The system's standard keeps what is left
   // small meanwhile: 0.04 degrees a second at most in this project's console logs.
   int zeroDrift = 1;
+  bool startMenu = false;  // controls.cfg players_menu 1: the players menu opens at the start, as up to 1.7
 };
 Settings g_settings;
 
@@ -101,6 +98,7 @@ void LoadSettings() {
     else if (!std::strcmp(key, "pointer_yaw")) g_settings.pointerYaw = value;
     else if (!std::strcmp(key, "pointer_pitch")) g_settings.pointerPitch = value;
     else if (!std::strcmp(key, "pointer_ahead")) g_settings.pointerAhead = std::clamp(value, 0.0f, 40.0f) / 1000.0f;
+    else if (!std::strcmp(key, "players_menu")) g_settings.startMenu = value != 0;
     else if (!std::strcmp(key, "gyro_zero_drift")) g_settings.zeroDrift = std::clamp(static_cast<int>(value), 0, 2);
     else if (!std::strcmp(key, "record_motion")) g_settings.recordMotion = value != 0;
     else if (!std::strcmp(key, "cpu_mhz")) g_settings.cpuMhz = static_cast<int>(value);
@@ -113,24 +111,30 @@ void LoadSettings() {
 enum class Grip : int { Pair = 0, Single = 1 };
 constexpr const char* kGripPath = "sdmc:/switch/wiisports/grip.cfg";
 std::atomic<Grip> g_grip{Grip::Pair};
-std::atomic<bool> g_selectorOpen{false};
 std::atomic<uint32_t> g_assignment{0};  // bumped when the applet may have moved controllers
 // Only boxing plays with the Nunchuk; the others stop at "Unplug the extension controller" (run64).
 // Told by the game's own state, see UpdateNunchukNeed.
 std::atomic<bool> g_nunchukScene{false};
 
+players::Table g_players;
 void LoadGrip() {
+  g_grip = Grip::Single;  // since 1.8 there is one way; the file only says whether two single Joy-Cons are one player
   std::FILE* f = std::fopen(kGripPath, "r");
   if (!f) return;
+  char key[16];
   int value = 0;
-  if (std::fscanf(f, "grip %d", &value) == 1) g_grip = value == 1 ? Grip::Single : Grip::Pair;
+  while (std::fscanf(f, "%15s %d", key, &value) == 2)
+    if (!std::strcmp(key, "pair")) g_players.pairUp = value != 0;
   std::fclose(f);
 }
 
-void SaveGrip(Grip grip) {
+void SavePairing() {
+  static int saved = -1;
+  if (saved == g_players.pairUp) return;
+  saved = g_players.pairUp;
   std::FILE* f = std::fopen(kGripPath, "w");
   if (!f) return;
-  std::fprintf(f, "grip %d\n", static_cast<int>(grip));
+  std::fprintf(f, "grip 1\npair %d\n", saved);
   std::fclose(f);
 }
 
@@ -168,10 +172,10 @@ struct ToastLine {
 std::array<ToastLine, kChannels + 1> g_toast;
 Mutex g_toastLock;
 
-void SetToast(uint32_t slot, const char* text) {
+void SetToast(uint32_t slot, const char* text, uint32_t seconds = 4) {
   mutexLock(&g_toastLock);
   std::snprintf(g_toast[slot].text, sizeof(g_toast[slot].text), "%s", text);
-  g_toast[slot].until = armGetSystemTick() + armNsToTicks(4'000'000'000);
+  g_toast[slot].until = armGetSystemTick() + armNsToTicks(seconds * 1'000'000'000ull);
   mutexUnlock(&g_toastLock);
 }
 
@@ -301,14 +305,15 @@ struct Channel {
   uint32_t assignment = 0;
   HidSixAxisSensorHandle remote{}, nunchuk{};
   bool hasRemote = false, hasNunchuk = false, remoteIsLeft = false;
-  int remoteSide = 0;  // explicit pairing, 1 left or 2 right. A system pair uses left_remote.
+  int remoteSide = 0;  // chosen in the menu, 1 left or 2 right. Otherwise the right one, or left_remote.
+  bool moved = false;  // on another system number since the last look
+  u64 reportedAt = 0;  // when a report last came
   bool claimed = false;  // one Joy-Con grip: a controller pressed a button for this channel
   HidNpadIdType npad = HidNpadIdType_No1;
   u64 stickPressStart = 0;
   bool stickPressUsed = false;
   u64 prevHeld = 0;
   u64 menuHintUntil = 0;  // + pressed (the game's pause): a stick click opens the players menu
-  bool captureHeld = false;
   u64 punchTick = 0;
   u64 aimHoldStart = 0;  // D-pad down held on a left remote
   bool aimHoldUsed = false;
@@ -401,7 +406,9 @@ void StopSensors(Channel& c) {
 
 // Docking, undocking and reattaching a Joy-Con change the style and invalidate the handles.
 void AttachSensors(Channel& c, uint32_t chan, u32 style, u32 sides) {
-  const bool hadController = c.hasRemote;
+  const bool hadController = c.hasRemote, wasLeft = c.remoteIsLeft;
+  const u32 before = c.style;
+  const bool menu = c.assignment != g_assignment;
   StopSensors(c);
   c.style = style;
   c.sides = sides;
@@ -447,23 +454,31 @@ void AttachSensors(Channel& c, uint32_t chan, u32 style, u32 sides) {
   if (c.hasNunchuk) hidSetGyroscopeZeroDriftMode(c.nunchuk, zeroDrift);
   std::fprintf(stderr, "[motion] chan %u: system drift correction %d (0x%x)\n", chan, g_settings.zeroDrift, loose);
   WatchSensors(chan, c.hasRemote, c.remote, c.hasNunchuk, c.nunchuk);
+  c.moved = false;
   c.seenNunchuk = 0;
-  // No stale grip, punch, filtered acceleration or cursor from the
-  // previous assignment may be delivered to this player's next read.
-  c.posX = c.posY = 0;
-  c.tracker = {};
   c.otherHand = {};
-  c.pointer = {};
-  c.recentrePointer = false;
   c.prevNunchuk = {0, -1, 0};
-  c.motion = {};
-  c.last = {};
-  c.samples[0] = {};
-  c.count = 0;
-  c.madeCount = 0;
-  for (Reader& reader : g_readers)
-    if (reader.chan == chan) reader.seen = reader.when = 0;  // a button held all along is no new press
   c.partner = {};
+  // The same Joy-Con in the same hand: its Nunchuk came or went, or the system gave it another number. Then the
+  // direction, the drift learnt and the centre stay as they are.
+  constexpr u32 kJoyCon = HidNpadStyleTag_NpadJoyDual | HidNpadStyleTag_NpadJoyLeft | HidNpadStyleTag_NpadJoyRight;
+  const bool sameHand = !menu && hadController && c.hasRemote && c.remoteIsLeft == wasLeft && (before & kJoyCon) && (style & kJoyCon) &&
+                        c.reportedAt != 0 && armTicksToNs(armGetSystemTick() - c.reportedAt) < 2'000'000'000;
+  if (!sameHand) {
+    // No stale grip, punch, filtered acceleration or cursor from the
+    // previous assignment may be delivered to this player's next read.
+    c.posX = c.posY = 0;
+    c.tracker = {};
+    c.pointer = {};
+    c.recentrePointer = false;
+    c.motion = {};
+    c.last = {};
+    c.samples[0] = {};
+    c.count = 0;
+    c.madeCount = 0;
+    for (Reader& reader : g_readers)
+      if (reader.chan == chan) reader.seen = reader.when = 0;  // a button held all along is no new press
+  }
   std::fprintf(stderr, "[wiimote] chan %u style 0x%x sides 0x%x grip %d remote=%d left=%d nunchuk=%d start=0x%x/0x%x\n", chan,
                style, sides, static_cast<int>(g_grip.load()), c.hasRemote, c.remoteIsLeft, c.hasNunchuk, startRemote,
                startNunchuk);
@@ -480,32 +495,6 @@ void AttachSensors(Channel& c, uint32_t chan, u32 style, u32 sides) {
 
 void ResetAssignment() {
   for (uint32_t chan = 0; chan < kChannels; ++chan) hidSetNpadJoyAssignmentModeDual(NpadOf(chan));
-}
-
-bool IsLoneJoyCon(u32 style, bool left) {
-  return !(style & HidNpadStyleTag_NpadJoyDual) &&
-         (style & (left ? HidNpadStyleTag_NpadJoyLeft : HidNpadStyleTag_NpadJoyRight));
-}
-
-// Joy-Cons left in single assignment become pairs again: left with right, in player order. The merge
-// goes first, while the styles still tell them apart; the toolkit falls back the same way.
-void JoinLoneJoyCons() {
-  for (uint32_t a = 0; a < kChannels; ++a) {
-    const u32 mine = hidGetNpadStyleSet(NpadOf(a));
-    const bool left = IsLoneJoyCon(mine, true);
-    if (!left && !IsLoneJoyCon(mine, false)) continue;
-    for (uint32_t b = a + 1; b < kChannels; ++b) {
-      if (!IsLoneJoyCon(hidGetNpadStyleSet(NpadOf(b)), !left)) continue;
-      Result rc = hidMergeSingleJoyAsDualJoy(NpadOf(a), NpadOf(b));
-      if (R_FAILED(rc)) {
-        hidSetNpadJoyAssignmentModeDual(NpadOf(a));
-        hidSetNpadJoyAssignmentModeDual(NpadOf(b));
-        rc = hidMergeSingleJoyAsDualJoy(NpadOf(a), NpadOf(b));
-      }
-      std::fprintf(stderr, "[wiimote] join npads %u and %u: rc=0x%x\n", a, b, rc);
-      break;
-    }
-  }
 }
 
 std::atomic<bool> g_resetAssignment{false};
@@ -530,18 +519,6 @@ void SplitJoyCons() {
   }
 }
 
-void EnterSingleGrip() {
-  SplitJoyCons();
-  for (Slot& s : g_slots) {
-    s.taken = false;
-    s.railStart = 0;
-  }
-  for (Channel& c : g_channels) c.claimed = false;
-  g_grip = Grip::Single;
-  ++g_assignment;
-  SetToast(kChannels, "Press a button to join. A 2nd Joy-Con is the Nunchuk");
-}
-
 // Moving a stick also counts as a button in libnx; it no longer joins the game.
 constexpr u64 kStickMoves = HidNpadButton_StickLLeft | HidNpadButton_StickLUp | HidNpadButton_StickLRight | HidNpadButton_StickLDown |
                             HidNpadButton_StickRLeft | HidNpadButton_StickRUp | HidNpadButton_StickRRight | HidNpadButton_StickRDown;
@@ -564,61 +541,50 @@ int LoneSide(const PadState& pad) {
   return (style & HidNpadStyleTag_NpadJoyLeft) ? 1 : (style & HidNpadStyleTag_NpadJoyRight) ? 2 : 0;
 }
 
-Channel* ChannelOf(const Slot& s) {
-  for (Channel& c : g_channels)
-    if (c.claimed && c.npad == s.npad) return &c;
-  return nullptr;
-}
+int PlaceOf(HidNpadIdType npad) { return npad == HidNpadIdType_Handheld ? players::kHandheld : static_cast<int>(npad); }
+HidNpadIdType NpadAt(int place) { return place == players::kHandheld ? HidNpadIdType_Handheld : NpadOf(static_cast<uint32_t>(place)); }
 
-bool ClaimChannel(Slot& s, int remoteSide = 0) {
-  for (uint32_t chan = 0; chan < kChannels; ++chan) {
-    Channel& c = g_channels[chan];
-    if (c.claimed) continue;
-    c.claimed = true;
-    c.npad = s.npad;
-    c.remoteSide = remoteSide;
-    c.padReady = false;
-    s.taken = true;
-    s.railStart = 0;
-    s.railUsed = true;  // an SL + SR that joined the game must be let go first
-    std::fprintf(stderr, "[wiimote] npad %d is player %u\n", static_cast<int>(s.npad), chan + 1);
-    return true;
-  }
-  return false;
-}
-
-// Makes this lone Joy-Con the other half of a player who holds the opposite one: Remote and Nunchuk.
-bool JoinAsHalf(Slot& s) {
+players::What WhatOf(const Slot& s) {
+  if (!s.ready || !padIsConnected(&s.pad)) return players::kNone;
   const int side = LoneSide(s.pad);
-  if (side == 0) return false;
-  for (Channel& c : g_channels) {
-    if (!c.claimed || c.npad == s.npad) continue;
-    for (Slot& mate : g_slots) {
-      if (mate.npad != c.npad || !mate.ready || !padIsConnected(&mate.pad) || LoneSide(mate.pad) != 3 - side) continue;
-      Result rc = hidMergeSingleJoyAsDualJoy(mate.npad, s.npad);
-      if (R_FAILED(rc)) {
-        hidSetNpadJoyAssignmentModeDual(mate.npad);
-        hidSetNpadJoyAssignmentModeDual(s.npad);
-        rc = hidMergeSingleJoyAsDualJoy(mate.npad, s.npad);
-      }
-      const uint32_t player = static_cast<uint32_t>(&c - g_channels.data()) + 1;
-      std::fprintf(stderr, "[wiimote] npad %d joins npad %d (player %u): rc=0x%x\n", static_cast<int>(s.npad),
-                   static_cast<int>(mate.npad), player, rc);
-      if (R_FAILED(rc)) return false;
-      c.remoteSide = 3 - side;  // The controller that joined first is the remote.
-      if (Channel* old = ChannelOf(s)) old->claimed = false;
-      s.taken = false;
-      s.railStart = mate.railStart = 0;
-      s.railUsed = mate.railUsed = true;
-      Settle();
-      SetToast(kChannels, "For a 2nd player: hold SL + SR on that Joy-Con");
-      return true;
-    }
-  }
-  return false;
+  if (side != 0) return side == 1 ? players::kLeft : players::kRight;
+  return padGetStyleSet(&s.pad) & HidNpadStyleTag_NpadJoyDual ? players::kPair : players::kWhole;
 }
 
-// A pair becomes two players: the remote stays, the other half is the next player.
+// The table's players are the game's channels.
+void SyncChannels() {
+  for (uint32_t i = 0; i < kChannels; ++i) {
+    const players::Player& p = g_players.player[i];
+    Channel& c = g_channels[i];
+    if (p.in != c.claimed) std::fprintf(stderr, "[wiimote] player %u %s\n", i + 1, p.in ? "joined" : "left");
+    c.claimed = p.in;
+    if (!p.in || c.npad == NpadAt(p.at)) continue;
+    std::fprintf(stderr, "[wiimote] player %u is on npad %d now\n", i + 1, p.at);
+    c.npad = NpadAt(p.at);
+    c.padReady = false;
+    c.moved = true;
+  }
+  for (Slot& s : g_slots) s.taken = g_players.Owner(PlaceOf(s.npad)) >= 0;
+}
+
+// Two single Joy-Cons on one number. The system wants both in the same way of being assigned; which one it wants
+// depends on how they were connected.
+Result MergeJoyCons(HidNpadIdType keep, HidNpadIdType other) {
+  Result rc = hidMergeSingleJoyAsDualJoy(keep, other);
+  if (R_FAILED(rc)) {
+    hidSetNpadJoyAssignmentModeDual(keep);
+    hidSetNpadJoyAssignmentModeDual(other);
+    rc = hidMergeSingleJoyAsDualJoy(keep, other);
+  }
+  if (R_FAILED(rc)) {
+    for (const HidNpadIdType id : {keep, other})
+      hidSetNpadJoyAssignmentModeSingle(id, (hidGetNpadDeviceType(id) & HidDeviceTypeBits_JoyLeft) ? HidNpadJoyDeviceType_Left : HidNpadJoyDeviceType_Right);
+    rc = hidMergeSingleJoyAsDualJoy(keep, other);
+  }
+  return rc;
+}
+
+// SL + SR held on a pair: the Nunchuk becomes the next player.
 void SplitPair(Slot& s, Channel& c) {
   bool moved = false;
   HidNpadIdType dest = s.npad;
@@ -627,17 +593,23 @@ void SplitPair(Slot& s, Channel& c) {
   std::fprintf(stderr, "[wiimote] split npad %d: rc=0x%x, other half to %d\n", static_cast<int>(s.npad), rc,
                moved ? static_cast<int>(dest) : -1);
   if (R_FAILED(rc) || !moved) return;
+  ResetAssignmentAtExit();
+  g_players.pairUp = false;
+  SavePairing();
   Settle();
-  for (Slot& other : g_slots)
-    if (other.npad == dest && !other.taken) ClaimChannel(other);
 }
 
-// The first controller to press a button is player 1. The opposite Joy-Con then completes that player's pair
-// (Remote and Nunchuk); SL + SR on it makes its holder the next player instead. Held for a second later on,
-// SL + SR switches between the two.
+// What can be changed, shown once with the first pictures: the players menu no longer opens at the start.
+enum Hint { kHintNone, kHintSplit, kHintJoin, kHintMenu, kHintShown };
+std::atomic<int> g_hint{kHintNone};
+
+// Every controller that is connected has a player, without a button to press; see joycon_players.h.
 void ClaimControllers() {
   const u64 now = armGetSystemTick();
-  const bool settled = now >= g_settleUntil;
+  static u64 lastLook = 0, seenSince = 0;
+  static players::Seen seen{};
+  if (lastLook != 0 && armTicksToNs(now - lastLook) > 3'000'000'000) Settle();  // slept: they come back one by one
+  lastLook = now;
   for (Slot& s : g_slots) {
     if (!s.ready) {
       padInitialize(&s.pad, s.npad);
@@ -645,117 +617,57 @@ void ClaimControllers() {
     }
     padUpdate(&s.pad);
   }
-  if (!settled) return;
+  if (now < g_settleUntil) return;
   for (Slot& s : g_slots) {
-    const bool connected = padIsConnected(&s.pad);
     const u64 held = padGetButtons(&s.pad);
-    if (s.taken) {
-      Channel* c = ChannelOf(s);
-      if (!connected || !c) {
-        s.taken = false;
-        if (c) c->claimed = false;
-        std::fprintf(stderr, "[wiimote] npad %d left\n", static_cast<int>(s.npad));
-        continue;
-      }
-      if (!RailHeld(held)) {
-        s.railStart = 0;
-        s.railUsed = false;
-      } else if (s.railStart == 0) {
-        s.railStart = now;
-      } else if (!s.railUsed && armTicksToNs(now - s.railStart) >= 1'000'000'000) {
-        s.railUsed = true;
-        if (c->hasNunchuk) SplitPair(s, *c);
-        else JoinAsHalf(s);
-        if (now < g_settleUntil) return;
-      }
-      continue;
-    }
-    const u64 down = padGetButtonsDown(&s.pad) & ~kStickMoves;
-    if (!connected || !down || s.ignored) continue;
     if (!RailHeld(held)) {
-      bool first = true;
-      for (const Channel& c : g_channels) first = first && !c.claimed;
-      // SL or SR alone may be the start of SL + SR: wait for the other one.
-      if (!first && !(down & ~(kRailLeft | kRailRight))) continue;
-      if (JoinAsHalf(s)) return;
+      s.railStart = 0;
+      s.railUsed = false;
+    } else if (s.railStart == 0) {
+      s.railStart = now;
+    } else if (!s.railUsed && armTicksToNs(now - s.railStart) >= 1'000'000'000) {
+      s.railUsed = true;
+      const int owner = g_players.Owner(PlaceOf(s.npad));
+      if (owner < 0) continue;
+      if (g_channels[owner].hasNunchuk) {
+        SplitPair(s, g_channels[owner]);
+      } else if (!g_players.pairUp) {  // and back: this one looks for its other half
+        for (int i = 0; i < players::kPlayers; ++i) {
+          const players::Player &mine = g_players.player[owner], &p = g_players.player[i];
+          if (i == owner || !p.in || !p.here || !players::Opposite(p.had, mine.had)) continue;
+          g_players.pairUp = true;
+          g_players.mergeFailures = 0;
+          g_players.player[std::max(i, owner)] = {};  // both under the lower number
+          break;
+        }
+        SavePairing();
+      }
+      if (now < g_settleUntil) return;
     }
-    ClaimChannel(s);
   }
-}
-
-// The applet blocks until it closes, so it gets its own thread and the game keeps running behind it.
-// It only orders players here, so cancelling it changes nothing.
-void SelectorMain(void*) {
-  ResetAssignmentAtExit();
-  JoinLoneJoyCons();
-  ResetAssignment();
-  for (uint32_t chan = 0; chan < kChannels; ++chan) g_channels[chan].npad = NpadOf(chan);
-  g_grip = Grip::Pair;
-  SetToast(kChannels, "Two Joy-Cons each");
-
-  HidLaControllerSupportArg arg;
-  hidLaCreateControllerSupportArg(&arg);
-  arg.hdr.player_count_min = 1;
-  arg.hdr.player_count_max = kChannels;
-  arg.hdr.enable_permit_joy_dual = 1;
-  // Handheld needs single mode, which also means one player; the system refuses it otherwise.
-  arg.hdr.enable_single_mode = (hidGetNpadStyleSet(HidNpadIdType_Handheld) & HidNpadStyleTag_NpadHandheld) != 0;
-  arg.enable_explain_text = 1;
-  for (uint32_t chan = 0; chan < kChannels; ++chan) {
-    char text[64];
-    std::snprintf(text, sizeof(text), "Player %u: two Joy-Cons", chan + 1);
-    hidLaSetExplainText(&arg, text, NpadOf(chan));
+  players::Seen at{};
+  for (const Slot& s : g_slots) at[PlaceOf(s.npad)] = WhatOf(s);
+  if (at != seen) {
+    seen = at;
+    seenSince = now;
   }
-  HidLaControllerSupportResultInfo info{};
-  // The applet refuses the upright hold type (0x5D59), as the toolkit's own call notes.
-  hidSetNpadJoyHoldType(HidNpadJoyHoldType_Horizontal);
-  const Result rc = hidLaShowControllerSupport(&info, &arg);
-  hidSetNpadJoyHoldType(HidNpadJoyHoldType_Vertical);
-  std::fprintf(stderr, "[wiimote] applet: rc=0x%x, %d player(s)\n", rc, static_cast<int>(info.player_count));
-  ++g_assignment;
-  g_selectorOpen = false;
-}
-
-[[maybe_unused]] void OpenSelector() {
-  static Thread thread;
-  static bool created = false;
-  if (g_selectorOpen.exchange(true)) return;
-  if (created) {
-    threadWaitForExit(&thread);
-    threadClose(&thread);
-    created = false;
+  for (Slot& s : g_slots) g_players.ignored[PlaceOf(s.npad)] = s.ignored && padIsConnected(&s.pad);
+  // A pair comes in two steps, and a Joy-Con on its way to the console is gone for a moment.
+  if (armTicksToNs(now - seenSince) < 250'000'000) return;
+  const players::Order order = g_players.Look(seen);
+  if (order.kind != players::Order::kNothing) {
+    const HidNpadIdType a = NpadAt(order.a), b = NpadAt(order.b);
+    const bool merge = order.kind == players::Order::kMerge;
+    const Result rc = merge ? MergeJoyCons(a, b) : hidSwapNpadAssignment(a, b);
+    std::fprintf(stderr, "[wiimote] %s npads %d and %d for player %d: rc=0x%x\n", merge ? "join" : "swap", order.a, order.b,
+                 order.player + 1, rc);
+    g_players.Done(order, R_SUCCEEDED(rc));
+    if (R_SUCCEEDED(rc)) Settle();
   }
-  if (R_FAILED(threadCreate(&thread, SelectorMain, nullptr, nullptr, 0x10000, 0x2C, -2))) {
-    g_selectorOpen = false;
-    return;
-  }
-  created = true;
-  if (R_FAILED(threadStart(&thread))) g_selectorOpen = false;
-}
-
-// GX__DrawDone wait mode, switched while playing with + and - pressed together (gx_stubs.cpp,
-// scripts/drawdone_mode_edits.py): the game thread waited ~40 % of the time for the GX HLE thread in
-// run65, two full drains a frame. -1 = perf.cfg decides; 0 waits, 1 defers the wait to the present,
-// 2 never waits. The FPS counter shows the effect at once.
-std::atomic<int> g_drawDoneMode{-1};
-
-// The DrawDone modes made no difference in run67, so + and - now switch how the frame worker and the
-// GX worker share the worker cores (perf_switch.cpp, scripts/live_core_split.py). g_drawDoneMode
-// stays at -1: perf.cfg decides.
-extern "C" int kartpad_core_split_set(int mode) __attribute__((weak));
-int g_coreSplit = 0;
-
-void WatchModeButtons(Channel& c, u64 held) {
-  const bool both = (held & HidNpadButton_Plus) && (held & HidNpadButton_Minus);
-  if (both && !c.captureHeld && kartpad_core_split_set) {
-    static const char* const kNames[3] = {"Cores: normal", "Cores: frame worker with gx_hle",
-                                          "Cores: GX worker with gx_hle"};
-    g_coreSplit = (g_coreSplit + 1) % 3;
-    const int rc = kartpad_core_split_set(g_coreSplit);
-    SetToast(kChannels, rc == 0 ? kNames[g_coreSplit] : "Cores: failed (see log)");
-    std::fprintf(stderr, "[diag] core split %d (%s) rc=%d\n", g_coreSplit, kNames[g_coreSplit], rc);
-  }
-  c.captureHeld = both;
+  for (Slot& s : g_slots) s.ignored = g_players.ignored[PlaceOf(s.npad)];
+  SyncChannels();
+  if (g_hint == kHintNone && g_players.player[0].here)
+    g_hint = g_players.player[0].had == players::kPair ? kHintSplit : !g_players.pairUp ? kHintJoin : kHintMenu;
 }
 
 // The buttons each kind of controller gives the game, in two sets: a left Joy-Con as the remote, and every other
@@ -1321,8 +1233,6 @@ void RestoreKeptEntries() {
     }
     Slot* s = SlotOf(npad);
     if (!s || g_menuCount >= kMenuEntries) continue;
-    const u32 device = hidGetNpadDeviceType(npad);
-    if (device == 0 && npad != HidNpadIdType_Handheld) continue;  // gone since
     MenuEntry& e = g_menu[g_menuCount];
     e = MenuEntry{};
     e.slot = s;
@@ -1340,8 +1250,29 @@ void RestoreKeptEntries() {
   std::fprintf(stderr, "[wiimote] menu: %d of %d controllers kept from last time\n", g_menuCount, g_keptCount);
 }
 
+// The players as they are now, pairs as two entries, before the menu takes the pairs apart.
+void KeepPlayers() {
+  g_keptCount = 0;
+  for (const Channel& c : g_channels) {
+    if (!c.claimed || !c.hasRemote || g_keptCount + 2 > kMenuEntries) continue;
+    MenuEntry e;
+    e.slot = SlotOf(c.npad);
+    if (e.slot == nullptr) continue;
+    const bool joyCon = c.style & (HidNpadStyleTag_NpadJoyDual | HidNpadStyleTag_NpadJoyLeft | HidNpadStyleTag_NpadJoyRight);
+    const int player = g_keptCount;
+    for (int half = 0; half < (c.hasNunchuk ? 2 : 1); ++half) {
+      e.side = joyCon ? (c.remoteIsLeft != (half == 1) ? 1 : 2) : 0;
+      e.kind = MenuKind(*e.slot, e.side);
+      e.body = e.buttons = 0;
+      ReadColours(e);
+      g_kept[g_keptCount++] = KeptEntry{c.npad, e.side, half == 1 ? player : kPlayer, e.kind, e.body, e.buttons};
+    }
+  }
+}
+
 void OpenPlayerMenu() {
   if (g_menuOpen) return;
+  KeepPlayers();
   SplitJoyCons();
   for (Slot& s : g_slots) {
     s.taken = false;
@@ -1349,8 +1280,6 @@ void OpenPlayerMenu() {
     s.railStart = 0;
   }
   for (Channel& c : g_channels) c.claimed = false;
-  g_grip = Grip::Single;
-  SaveGrip(Grip::Single);
   ++g_assignment;
   Settle();
   g_menuCount = 0;
@@ -1358,9 +1287,8 @@ void OpenPlayerMenu() {
   g_menuTab = kWsportsTabPlayers;
   g_menuFocus = 0;
   g_menuCapture = -1;
-  if (g_keptCount > 0) RestoreKeptEntries();  // players taken off last time stay off
-  else
-    for (bool& removed : g_menuRemoved) removed = false;
+  for (bool& removed : g_menuRemoved) removed = false;
+  RestoreKeptEntries();
   g_autoMenuUntil = 0;
   RebuildMenuView();
   g_menuOpen = true;
@@ -1368,23 +1296,13 @@ void OpenPlayerMenu() {
 }
 
 void ApplyPlayerMenu() {
-  g_keptCount = 0;
-  for (int i = 0; i < g_menuCount; ++i) {
-    const MenuEntry& e = g_menu[i];
-    g_kept[g_keptCount++] = KeptEntry{e.slot->npad, e.side, e.role, e.kind, e.body, e.buttons};
-  }
   // Pairs first: the Nunchuk half moves onto its player's npad.
   for (int i = 0; i < g_menuCount; ++i) {
     const MenuEntry& e = g_menu[i];
     if (e.role < 0) continue;
     Slot& remote = *g_menu[e.role].slot;
     Slot& half = *e.slot;
-    Result rc = hidMergeSingleJoyAsDualJoy(remote.npad, half.npad);
-    if (R_FAILED(rc)) {
-      hidSetNpadJoyAssignmentModeDual(remote.npad);
-      hidSetNpadJoyAssignmentModeDual(half.npad);
-      rc = hidMergeSingleJoyAsDualJoy(remote.npad, half.npad);
-    }
+    const Result rc = MergeJoyCons(remote.npad, half.npad);
     std::fprintf(stderr, "[wiimote] menu: npad %d is the Nunchuk of npad %d: rc=0x%x\n", static_cast<int>(half.npad),
                  static_cast<int>(remote.npad), rc);
   }
@@ -1392,9 +1310,20 @@ void ApplyPlayerMenu() {
     g_slots[i].taken = false;
     g_slots[i].ignored = g_menuRemoved[i];  // taken off the list: pressing a button later does not join
   }
+  g_players.Clear();
+  g_players.mergeFailures = 0;
+  for (int i = 0; i < g_menuCount; ++i) {
+    const MenuEntry& e = g_menu[i];
+    if (e.role != kPlayer) continue;
+    bool pair = false;
+    for (int k = 0; k < g_menuCount; ++k) pair = pair || g_menu[k].role == i;
+    const int chan = g_players.Join(PlaceOf(e.slot->npad), pair ? players::kPair : e.side == 1 ? players::kLeft : e.side == 2 ? players::kRight : players::kWhole);
+    if (chan >= 0) g_channels[chan].remoteSide = e.side;
+  }
+  g_players.Learn();
+  SavePairing();
   for (Channel& c : g_channels) c.claimed = false;
-  for (int i = 0; i < g_menuCount; ++i)
-    if (g_menu[i].role == kPlayer) ClaimChannel(*g_menu[i].slot, g_menu[i].side);
+  SyncChannels();
   Settle();
   ++g_assignment;
   g_menuOpen = false;
@@ -1459,6 +1388,8 @@ void MenuStep() {
         e.role = options[1];
       } else {
         ++g_menuCount;
+        int options[kMenuEntries + 1];
+        if (g_players.pairUp && MenuOptions(g_menuCount - 1, options) > 1) g_menu[g_menuCount - 1].role = options[1];
       }
       g_menuActive = g_menuCount - 1;
       g_menuRemoved[si] = false;
@@ -1515,7 +1446,7 @@ void WatchAutoMenu(u64 now) {
   }
   if (g_autoMenuChecked != 0 && armTicksToNs(now - g_autoMenuChecked) < 250'000'000) return;
   g_autoMenuChecked = now;
-  if (CountControllers() >= 2) OpenPlayerMenu();
+  if (g_settings.startMenu && CountControllers() >= 2) OpenPlayerMenu();
 }
 
 // Assigning controllers is a stick pressed together with + or - for 1.5 s, on whatever controller the
@@ -1790,11 +1721,17 @@ void TakeMotion(uint32_t chan, Channel& c) {
     PushSample(c, s);
   }
   if (got == 0) return;
+  c.reportedAt = start;
   c.partner.Settle(covered);
   const u64 took = armGetSystemTick() - start;
   c.workTicks += took;
   c.worstTicks = std::max(c.worstTicks, took);
   ++c.works;
+}
+
+// The stick whose click recentres. With a pair only the remote's: whoever grips the Nunchuk hard clicks that one.
+u64 RecentreStick(const Channel& c) {
+  return !c.hasNunchuk ? HidNpadButton_StickL | HidNpadButton_StickR : c.remoteIsLeft ? HidNpadButton_StickL : HidNpadButton_StickR;
 }
 
 // Looks after the controllers at most every 10 ms, whoever asks; a KPADRead always gets the newest reports and buttons.
@@ -1810,7 +1747,7 @@ void Step(uint32_t chan, bool read) {
     if (chan == 0) WatchAutoMenu(now);
     if (chan == 0) WatchClocks(now);
   }
-  c.paused = g_menuOpen || g_selectorOpen;
+  c.paused = g_menuOpen;
   if (c.paused) {  // the player menu has every controller's input; the applet too, but it stays attached for the game
     if (due && g_menuOpen) MenuStep();
     c.hold = 0;
@@ -1828,6 +1765,11 @@ void Step(uint32_t chan, bool read) {
     if (c.style != 0) AttachSensors(c, chan, 0, 0);
     return;
   }
+  if (c.moved && now < g_settleUntil) {  // the system is still changing the numbers: somebody else may be on this one
+    c.hold = 0;
+    c.paused = true;
+    return;
+  }
   if (!c.padReady) {
     if (single) padInitialize(&c.pad, c.npad);
     else if (chan == 0) padInitializeDefault(&c.pad);
@@ -1842,15 +1784,14 @@ void Step(uint32_t chan, bool read) {
     c.paused = true;
     return;
   }
-  if (style != c.style || sides != c.sides || c.assignment != g_assignment) AttachSensors(c, chan, style, sides);
+  if (style != c.style || sides != c.sides || c.moved || c.assignment != g_assignment) AttachSensors(c, chan, style, sides);
   if (!style) return;
 
   const u64 held = padGetButtons(&c.pad);
   WatchSelectorButton(c, held, now);
-  WatchModeButtons(c, held);
   c.hold = MapButtons(c, held);
   const u64 pressed = padGetButtonsDown(&c.pad);
-  if (pressed & (HidNpadButton_StickL | HidNpadButton_StickR)) c.recentrePointer = true;
+  if (pressed & RecentreStick(c)) c.recentrePointer = true;
   if (!c.remoteIsLeft || !(held & HidNpadButton_Down)) {
     c.aimHoldStart = 0;
     c.aimHoldUsed = false;
@@ -1993,6 +1934,13 @@ void WriteStatus(uint32_t a, const Channel& c, const Sample& s, const Sample* ol
 }  // namespace
 
 extern "C" int WsportsToastLines(char (*lines)[64], int maxLines) {
+  const int hint = g_hint;
+  if (hint != kHintNone && hint != kHintShown) {
+    g_hint = kHintShown;
+    SetToast(kChannels, hint == kHintSplit ? "One Joy-Con each: hold SL + SR. Players menu: hold +"
+                        : hint == kHintJoin ? "Both for one player: hold SL + SR. Players menu: hold +"
+                                            : "Hold + for 1.5 s: players menu", 12);
+  }
   const u64 now = armGetSystemTick();
   int count = 0;
   mutexLock(&g_toastLock);
@@ -2111,7 +2059,7 @@ void WatchdogMain(void*) {
       armed = false;
       continue;
     }
-    if (!armed || g_selectorOpen) continue;
+    if (!armed) continue;
     if (queued && now - lastProgressMs < kCompileProgressMs) continue;
     if (since > kWarnMs && warned == 0) {
       warned = 1;
@@ -2231,7 +2179,10 @@ static bool Probe(uint32_t chan, uint32_t* type, bool read) {
     padConfigureInput(kChannels, HidNpadStyleSet_NpadStandard);
     hidSetNpadJoyHoldType(HidNpadJoyHoldType_Vertical);
     for (uint32_t i = 0; i < kChannels; ++i) g_channels[i].npad = NpadOf(i);
-    if (g_grip == Grip::Single) EnterSingleGrip();
+    // The system joins Joy-Cons by itself where the numbers are for pairs, and never where each is one player.
+    if (g_players.pairUp) ResetAssignment();
+    else SplitJoyCons();
+    Settle();
     g_autoMenuUntil = armGetSystemTick() + armNsToTicks(8'000'000'000);  // WatchAutoMenu
   }
   UpdateNunchukNeed();
@@ -2292,6 +2243,6 @@ extern "C" uint32_t WPADIsDpdEnabled_HLE(uint32_t chan) {
 PPC_NATIVE_OVERRIDE(800E5A80, WPADIsDpdEnabled_HLE, uint32_t, (uint32_t chan), (chan));
 
 // dvd.cpp, every disc read. The Nunchuk no longer follows it (UpdateNunchukNeed).
-extern "C" void WsportsNoteDiscFile(const char*) {}
 
-extern "C" int WsportsDrawDoneMode() { return g_drawDoneMode.load(std::memory_order_relaxed); }
+// perf.cfg decides how GXDrawDone waits. Up to 1.7 + and - pressed together changed the thread layout, a leftover test.
+extern "C" int WsportsDrawDoneMode() { return -1; }

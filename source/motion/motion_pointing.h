@@ -21,15 +21,34 @@ struct SampleAge {
   float Age(double now) const { return started ? static_cast<float>(std::clamp(now - device - least, 0.0, 0.030)) : 0.0f; }
 };
 
-// Takes the tremor out of a pointer that is held still and nothing else. The filter opens with the speed the gyro
-// measures, which is known at once: however fast the hand, the pointer is never more than about kLag behind.
+// A pointer like a mouse's: it stands when the hand means to stand, follows at once when it moves, and stops where the
+// hand stops. A hand always trembles, 7 to 12 times a second. Up to 1.7 the filter opened with the speed of that tremble
+// and the lead made it twice as large. Here the movement that is meant is told from the tremble by its direction: over a
+// tenth of a second a tremble adds up to nothing. What sticks out of the usual tremble opens the filter within a sample.
 struct Steady {
   float x = 0, y = 0;
   bool on = false;
-  static constexpr float kStill = 2.5f;                       // Hz, for a hand at rest
-  static constexpr float kLag = 0.0021f;                      // rad: 0.12 degrees
+  fusion::V3 meant{}, mid{};     // rad/s, the rate without the tremble
+  float tremble = 0.02f;         // rad/s, how strong it usually is
+  float sure = 0;                // 0 standing, 1 moving
+  static constexpr float kStill = 0.6f;     // Hz, for a hand at rest
+  static constexpr float kLag = 0.0020f;    // rad: 0.11 degrees
+  static constexpr float kSmooth = 4.0f;    // Hz
+  static constexpr float kOut = 3.4f;       // times the usual tremble
+  // Before Project: what of the rate is meant.
+  void Watch(fusion::V3 rate, float dt) {
+    const float k = 1.0f - std::exp(-6.2831853f * kSmooth * dt);
+    mid = mid + (rate - mid) * k;
+    meant = meant + (mid - meant) * k;
+    const float rest = fusion::Norm(rate - meant), flow = fusion::Norm(meant);
+    // Learnt only while the hand goes nowhere: braking is no tremble.
+    if (flow < 0.12f) tremble += (std::min(rest, 0.25f) - tremble) * std::min(dt * 2.0f, 1.0f);
+    const float out = fusion::Norm(rate) - kOut * tremble - 0.01f;
+    const float want = std::clamp(std::max(out / (0.03f + tremble), (flow - 0.45f * tremble - 0.012f) / (0.04f + 0.5f * tremble)), 0.0f, 1.0f);
+    sure = want > sure ? want : sure + (want - sure) * std::min(dt * 14.0f, 1.0f);
+  }
   void Update(float toX, float toY, float speed, float dt) {  // the target; speed in rad/s
-    const float open = 6.2831853f * kStill + speed / kLag;
+    const float open = 6.2831853f * kStill + std::max(fusion::Norm(meant), speed * sure) / kLag;
     const float k = on ? 1.0f - std::exp(-open * dt) : 1.0f;
     x += (toX - x) * k;
     y += (toY - y) * k;
@@ -104,12 +123,12 @@ struct Pointer {
       }
     }
     Project(q, yawSpan, pitchSpan, x, y);
-    float toX = x, toY = y;
-    Project(t.Ahead(ahead, dt, 0.1f), yawSpan, pitchSpan, toX, toY);
     // A turn about the ray itself does not move the pointer.
-    const float along = fusion::Dot(t.rate, axis);
-    const float speed = std::sqrt(std::max(fusion::Dot(t.rate, t.rate) - along * along, 0.0f));
-    steady.Update(toX, toY, speed, dt);
+    const fusion::V3 across = t.rate - axis * fusion::Dot(t.rate, axis);
+    steady.Watch(across, dt);
+    float toX = x, toY = y;
+    Project(t.Ahead(ahead * steady.sure * steady.sure, dt, 0.1f), yawSpan, pitchSpan, toX, toY);
+    steady.Update(toX, toY, fusion::Norm(across), dt);
     aheadX = steady.x;
     aheadY = steady.y;
   }
