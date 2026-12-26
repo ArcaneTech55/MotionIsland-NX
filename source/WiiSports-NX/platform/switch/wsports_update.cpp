@@ -16,11 +16,11 @@
 namespace {
 
 constexpr const char* kInstalledPath = "sdmc:/switch/wiisports-launcher/version.json";
-constexpr const char* kVersionUrl = "https://youlax.github.io/sports-collection-nx/install/version.json";
 
 std::atomic<int> g_state{kWsportsUpdateIdle};
 Mutex g_lock;
 char g_installed[32] = "", g_newest[32] = "", g_notes[160] = "";
+char g_url[200] = "";  // where the project this was built from publishes its version: the "url" of the installed version.json
 bool g_installedRead = false;
 Thread g_thread;
 bool g_threadCreated = false;
@@ -55,6 +55,7 @@ void ReadInstalled() {
   text[n] = 0;
   std::fclose(f);
   JsonString(text, "version", g_installed, sizeof(g_installed));
+  JsonString(text, "url", g_url, sizeof(g_url));
 }
 
 struct Buffer {
@@ -77,10 +78,11 @@ void CheckMain(void*) {
   body.size = 0;
   body.data[0] = 0;
   long status = 0;
-  const bool sockets = R_SUCCEEDED(socketInitializeDefault());
+  const bool known = std::strncmp(g_url, "https://", 8) == 0;
+  const bool sockets = known && R_SUCCEEDED(socketInitializeDefault());
   if (sockets && curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK) {
     if (CURL* curl = curl_easy_init()) {
-      curl_easy_setopt(curl, CURLOPT_URL, kVersionUrl);
+      curl_easy_setopt(curl, CURLOPT_URL, g_url);
       curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
       curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L);
       curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 6L);
@@ -117,6 +119,9 @@ extern "C" void WsportsUpdateCheck() {
     threadClose(&g_thread);
     g_threadCreated = false;
   }
+  mutexLock(&g_lock);
+  ReadInstalled();
+  mutexUnlock(&g_lock);
   g_state = kWsportsUpdateChecking;
   if (R_FAILED(threadCreate(&g_thread, CheckMain, nullptr, nullptr, 0x40000, 0x3B, -2))) {
     g_state = kWsportsUpdateFailed;
