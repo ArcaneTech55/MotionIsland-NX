@@ -48,7 +48,7 @@ def build(devkitpro, assets, out):
         romfs.mkdir()
         (romfs / "assets.bin").write_bytes((Path(assets) / "assets.bin").read_bytes())
         tools = dkp / "tools/bin"
-        subprocess.run([str(tools / "nacptool.exe"), "--create", "Sports Collection Launcher", "Alex, youla", VERSION, str(nacp)], check=True)
+        subprocess.run([str(tools / "nacptool.exe"), "--create", "WuhuMotion NX Launcher", "Alex, youla, WuhuMotion NX", VERSION, str(nacp)], check=True)
         subprocess.run([str(tools / "elf2nro.exe"), str(elf), str(out), f"--nacp={nacp}",
                         f"--icon={Path(assets) / 'icon.jpg'}", f"--romfsdir={romfs}"], check=True)
     print(f"{out}: {Path(out).stat().st_size} bytes")

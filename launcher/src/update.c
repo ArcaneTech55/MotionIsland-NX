@@ -1,6 +1,7 @@
 // Is a newer version out? The games are built from each player's own disc, so nothing can be downloaded here:
 // the launcher only says so, and the installer's page makes the new folder. The installer writes the version
-// it built into version.json next to launcher.cfg; the page publishes the current one at kVersionUrl.
+// it built into version.json next to launcher.cfg; that file also says where the project publishes its current one ("url") and
+// where a person finds it ("page"), so a fork never sends its players to another project.
 #include "update.h"
 
 #include <curl/curl.h>
@@ -10,8 +11,6 @@
 #include <switch.h>
 
 #define HOME "sdmc:/switch/wiisports-launcher"
-static const char kVersionUrl[] = "https://youlax.github.io/sports-collection-nx/install/version.json";
-static const char kInstaller[] = "youlax.github.io/sports-collection-nx/install";
 
 static Thread s_thread;
 static bool s_started, s_socket;
@@ -70,7 +69,7 @@ static int progress(void* user, curl_off_t a, curl_off_t b, curl_off_t c, curl_o
 
 static void check(void* arg) {
   (void)arg;
-  char local[32] = "", latest[32] = "";
+  char local[32] = "", latest[32] = "", url[200] = "", page[64] = "";
   FILE* f = fopen(HOME "/version.json", "r");
   if (f) {
     char text[512] = "";
@@ -78,8 +77,10 @@ static void check(void* arg) {
     text[n] = 0;
     fclose(f);
     json_string(text, "version", local, sizeof(local));
+    json_string(text, "url", url, sizeof(url));
+    json_string(text, "page", page, sizeof(page));
   }
-  if (!local[0]) {  // a folder from before the launcher knew its version: nothing to compare
+  if (!local[0] || strncmp(url, "https://", 8)) {  // a folder from before the launcher knew its version: nothing to compare
     s_done = true;
     return;
   }
@@ -89,7 +90,7 @@ static void check(void* arg) {
   long status = 0;
   CURL* curl = curl_easy_init();
   if (curl) {
-    curl_easy_setopt(curl, CURLOPT_URL, kVersionUrl);
+    curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 8L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 5L);
@@ -103,7 +104,7 @@ static void check(void* arg) {
   }
   if (status == 200 && json_string(body.data, "version", latest, sizeof(latest)) && newer(latest, local)) {
     // One line under the cards; what changed is on the page.
-    snprintf(s_notice, sizeof(s_notice), "Version %s is out. Build it again at %s", latest, kInstaller);
+    snprintf(s_notice, sizeof(s_notice), "Version %s is out. Build it again at %s", latest, page);
   }
   s_done = true;
 }
