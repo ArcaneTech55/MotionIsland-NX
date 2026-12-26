@@ -4,8 +4,8 @@
 #include "motion_fusion.h"
 
 namespace heading {
-// The attitude as the game's MotionPlus code wants it. Scripted PC input also fills the legacy sensor-bar fields. They have
-// no authority over the physical pose on either platform.
+// The attitude as the game's MotionPlus code wants it. Scripted PC input also fills the fields for the Wii's sensor bar.
+// They have no authority over the physical pose on either platform.
 struct Rules {
   bool recentre = false, revise = false, pointing = false, settle = false, busy = false;
   float reviseWeight = 0, pointerHeading = 0;
@@ -52,14 +52,14 @@ struct Pose {
   float offset = 0;
   bool active = false;
 
-  // The game can reset its direction between samples. Match its yaw
-  // change across all three axes, even with the paddle upright. Pitch
-  // and roll always come from the physical tracker. A reset means that the
-  // tip is at the TV. With the hand far away from where the player centred
-  // the pointer (`tv`) that cannot be so, and the sensor bar would have put
-  // it right on the Wii: then the player's centre counts.
-  void ObserveReset(const std::array<float, 9>& current, const float* tv) {
-    if (!active || current == previous) return;
+  // The game can reset its direction between samples: "wherever the hand is now, that is forward". Some sports do so on
+  // their own, bowling with every ball, and on the Wii the sensor bar put it right again. Here it would leave forward
+  // wherever the hand happened to be. So it counts only when the player pressed a button for it (`asked`): "hold the
+  // remote at the TV and press A and B", the club at its address, the grip on a ball. Then the yaw change is matched
+  // across all three axes, even with the remote upright; pitch and roll always come from the physical tracker. With the
+  // hand far away from where the player centred the pointer (`tv`) it cannot be at the TV: then that centre counts.
+  void ObserveReset(const std::array<float, 9>& current, const float* tv, bool asked) {
+    if (!active || !asked || current == previous) return;
     float sn = 0, cs = 0;
     for (int i = 0; i < 9; i += 3) {
       sn += current[i] * previous[i + 2] - current[i + 2] * previous[i];
@@ -84,8 +84,8 @@ struct Pose {
     active = true;
     return previous;
   }
-  // The sensor bar moved the pointer's centre by `by`: the TV is there for the sword too.
-  void Follow(float by) { offset = Wrap(offset - by); }
+  // Forward is where the player's pointer has its centre.
+  void Face(float tv) { offset = Wrap(-tv); }
 };
 }  // namespace heading
 

@@ -2,7 +2,7 @@
 //
 // The game reads KPAD once a frame and uses every sample of the batch, newest first. Accelerometer
 // samples are passed one by one, in g, so gesture detection stays the game's own. The pointer is
-// gyro aiming, kept true by a real sensor bar if there is one (source/motion).
+// gyro aiming around a centre of the player's own (source/motion).
 //
 // Sensor frame and units: libnx reports acceleration in g and rate in turns per second. The axis
 // conversion follows nezumiiruka (GPLv2+): a remote lying face up reads -1 g on the sensor's Z.
@@ -32,12 +32,10 @@
 #include <switch.h>
 
 #include "kpad_motion.h"
-#include "joycon_ir.h"
 #include "motion_fusion.h"
 #include "motion_input.h"
 #include "motion_pointing.h"
 #include "motion_pose.h"
-#include "sensor_bar.h"
 #include "abi_bridge.h"
 #include "guest_interrupt_context.h"
 #include "hle_stubs.h"
@@ -105,13 +103,11 @@ struct Settings {
   int fakeMotion = 0;  // test: 1 sensors off and L or R punches, 2 real sensors but one sample a frame
   float gyroSign[3] = {1, 1, 1};  // MotionPlus pitch, roll and yaw axes, if a console test shows one reversed
   bool autoCentre = true;  // align once when MotionPlus is enabled
-  float pointerAhead = 0.016f;  // seconds the pointer is shown ahead of the frame's read (controls.cfg pointer_ahead, in ms)
-  // The system corrects the gyro itself: 0 loosely, 1 its standard, 2 tightly. Its standard takes a slow turn for drift
-  // before this program sees it; the correction here can tell the two apart, so the system's is kept out of the way.
-  int zeroDrift = 0;
-  int sensorBar = 0;  // bar::Place: 0 none, 1 above the TV, 2 below
-  float barSideways = 0, barBelow = 0;  // where the screen's middle is from the bar; 0 0: not calibrated
-  joycon_ir::Options camera;
+  float pointerAhead = 0.025f;  // seconds the pointer is shown ahead of the frame's read (controls.cfg pointer_ahead, in ms)
+  // The system corrects the gyro itself: 0 loosely, 1 its standard, 2 tightly. This program measures the rest rate only
+  // while a Joy-Con lies still, which in an evening of play it may never do. The system's standard keeps what is left
+  // small meanwhile: 0.04 degrees a second at most in this project's console logs.
+  int zeroDrift = 1;
   bool mplsLog = false;  // one line a second with what the MotionPlus sends and gets back
 };
 Settings g_settings;
@@ -132,13 +128,6 @@ void LoadSettings() {
     else if (!std::strcmp(key, "pointer_pitch")) g_settings.pointerPitch = value;
     else if (!std::strcmp(key, "pointer_ahead")) g_settings.pointerAhead = std::clamp(value, 0.0f, 40.0f) / 1000.0f;
     else if (!std::strcmp(key, "gyro_zero_drift")) g_settings.zeroDrift = std::clamp(static_cast<int>(value), 0, 2);
-    else if (!std::strcmp(key, "sensor_bar")) g_settings.sensorBar = std::clamp(static_cast<int>(value), 0, 2);
-    else if (!std::strcmp(key, "bar_sideways")) g_settings.barSideways = std::clamp(value, -1.0f, 1.0f);
-    else if (!std::strcmp(key, "bar_below")) g_settings.barBelow = std::clamp(value, -4.0f, 4.0f);
-    else if (!std::strcmp(key, "ir_exposure")) g_settings.camera.exposureUs = static_cast<u32>(std::clamp(value, 7.0f, 600.0f));
-    else if (!std::strcmp(key, "ir_gain")) g_settings.camera.gain = static_cast<u32>(std::clamp(value, 1.0f, 16.0f));
-    else if (!std::strcmp(key, "ir_light")) g_settings.camera.light = static_cast<u32>(std::clamp(value, 1.0f, 255.0f));
-    else if (!std::strcmp(key, "ir_delay")) g_settings.camera.delay = std::clamp(value, 0.0f, 100.0f) / 1000.0;
     else if (!std::strcmp(key, "record_motion")) g_settings.recordMotion = value != 0;
     else if (!std::strcmp(key, "cpu_mhz")) g_settings.cpuMhz = static_cast<int>(value);
     else if (!std::strcmp(key, "gpu_handheld")) g_settings.gpuHandheld = static_cast<int>(value);
@@ -226,10 +215,10 @@ struct Sample {
 
 // Every sensor report, kept by a small thread: the system keeps only the last 16 (80 ms), and what a longer
 // frame missed was a turn the game never heard of. That error stayed until the next re-centre.
+inline double Now() { return static_cast<double>(armTicksToNs(armGetSystemTick())) * 1e-9; }  // s
 constexpr size_t kReports = 256;
 struct Report {
   HidSixAxisSensorState state;
-  double time;  // on the controller's clock (pointing::SampleAge)
   float dt;  // the time it covers, with what was lost before it (fusion::SampleClock)
 };
 struct SensorRing {
@@ -272,10 +261,10 @@ void PumpRing(SensorRing& r) {
     if (dt <= 0) continue;
     if (known) r.lost += states[i].sampling_number - before - 1;
     r.age.Take(dt);
-    r.ring[r.total++ % kReports] = {states[i], r.age.device, dt};
+    r.ring[r.total++ % kReports] = {states[i], dt};
     fresh = true;
   }
-  if (fresh) r.age.Arrived(joycon_ir::Now());
+  if (fresh) r.age.Arrived(Now());
 }
 
 void SensorMain(void*) {
@@ -338,8 +327,6 @@ struct Channel {
   float posX = 0, posY = 0;
   fusion::Tracker tracker, otherHand;
   pointing::Pointer pointer;
-  bar::Tracker bar;
-  bool turnedRound = false;  // CameraFirst() of the samples so far
   fusion::Quat shown;  // the attitude at the moment of the read
   heading::Pose pose;
   input::Partner<Vec, 64> partner;
@@ -361,6 +348,8 @@ struct Channel {
   Sample last;  // newest sample made, repeated while no sensor report comes
   float lastHeading = 0, turnedBy = 0;  // radians since the last log line
   bool recentre = false, recentrePointer = false;
+  bool handReset = false;  // the player set the paddle or the sword straight (resort_hands.h)
+  u64 pressedAt = 0;       // A or B: only then may the game say where forward is
   Vec angle;  // integrated rate in turns, for KPADStatus when the solver is not there
   uint8_t mplsMode = 0;  // gyro bias belongs to the sensor and survives mode changes
   uint32_t solved = 0, solveFailed = 0;
@@ -370,58 +359,12 @@ struct Channel {
 };
 std::array<Channel, kChannels> g_channels;
 
-// The infrared camera is in the bottom edge of the right Joy-Con: with a sensor bar that edge faces the TV, the
-// buttons still up. Everything that has a direction turns with it.
-joycon_ir::Cameras g_cameras;
-constexpr const char* kIrCameraPath = "sdmc:/switch/wiisportsresort/ir_camera.cfg";
-bool HasCamera(const Channel& c) {
-  return c.hasRemote && !c.remoteIsLeft && (c.style & (HidNpadStyleTag_NpadJoyDual | HidNpadStyleTag_NpadJoyRight));
-}
-bool CameraFirst(const Channel& c) { return g_settings.sensorBar != 0 && HasCamera(c); }
-fusion::V3 InHand(const Channel& c, const HidVector& v) {
-  const fusion::V3 out{v.x, v.y, v.z};
-  return CameraFirst(c) ? bar::CameraGrip(out) : out;
-}
+fusion::V3 InHand(const HidVector& v) { return {v.x, v.y, v.z}; }
 HidVector Hid(fusion::V3 v) { return {v.x, v.y, v.z}; }
-
-// How the picture lies in the Joy-Con, as sensor_bar.h found out: the same for every start.
-void LoadIrCamera(bar::Camera& k) {
-  std::FILE* f = std::fopen(kIrCameraPath, "r");
-  if (!f) return;
-  float v[4];
-  if (std::fscanf(f, "camera %f %f %f %f", &v[0], &v[1], &v[2], &v[3]) == 4 && std::fabs(v[0] * v[3] - v[1] * v[2]) > 1e-7f)
-    k.a = v[0], k.b = v[1], k.c = v[2], k.d = v[3], k.learnt = true, k.stage = 2;
-  std::fclose(f);
-}
-void SaveIrCamera(const bar::Camera& k) {
-  std::FILE* f = std::fopen(kIrCameraPath, "w");
-  if (!f) return;
-  std::fprintf(f, "camera %.7f %.7f %.7f %.7f\n", k.a, k.b, k.c, k.d);
-  std::fclose(f);
-}
-const char* SensorBarState(const Channel& c) {
-  const int state = g_cameras.state[&c - g_channels.data()];
-  if (!HasCamera(c)) return "right Joy-Con only";
-  if (state != joycon_ir::kRunning) return joycon_ir::Name(state);
-  if (!c.bar.camera.learnt) return "move it about";
-  return c.bar.seen ? "found" : "searching";
-}
-// The pictures since the last call, and what they say about the centre. Returns how far the heading was moved.
-float WatchBar(uint32_t chan, Channel& c, float dt) {
-  g_cameras.Want(chan, CameraFirst(c) ? static_cast<int>(c.npad) : -1);
-  if (!CameraFirst(c)) return 0;
-  const auto place = static_cast<bar::Place>(g_settings.sensorBar);
-  if (c.bar.Where() != place) {
-    c.bar.SetPlace(place);
-    if (g_settings.barSideways != 0 || g_settings.barBelow != 0) c.bar.sideways = g_settings.barSideways, c.bar.below = g_settings.barBelow;
-    if (!c.bar.camera.learnt) LoadIrCamera(c.bar.camera);
-  }
-  joycon_ir::Picture pictures[4];
-  const int before = c.bar.camera.stage;
-  const int n = g_cameras.Take(chan, pictures, 4);
-  for (int i = 0; i < n; ++i) c.bar.Look(pictures[i].dots, pictures[i].count, pictures[i].time);
-  if (c.bar.camera.stage == 2 && before == 1) SaveIrCamera(c.bar.camera);
-  return c.bar.Guide(c.pointer, dt, joycon_ir::Now());
+// Asked when a Joy-Con seems to lie still (fusion::Rest), before its rate is taken for the gyro's rest rate.
+bool AtRest(HidSixAxisSensorHandle sensor) {
+  bool rest = false;
+  return R_FAILED(hidIsSixAxisSensorAtRest(sensor, &rest)) || rest;
 }
 
 struct Reader {
@@ -529,9 +472,8 @@ void AttachSensors(Channel& c, uint32_t chan, u32 style, u32 sides) {
   c.posX = c.posY = 0;
   c.tracker = {};
   c.otherHand = {};
-  c.bar.seen = false;
   c.pointer = {};
-  c.recentrePointer = false;
+  c.recentrePointer = c.handReset = false;
   c.prevNunchuk = {0, -1, 0};
   c.motion = {};
   c.last = {};
@@ -929,8 +871,8 @@ WsportsMenuView g_menuView;
 u64 g_autoMenuUntil = 0, g_autoMenuChecked = 0;
 
 // Controls tab rows: the Wii buttons, then the pointer's speed both ways, then defaults.
-constexpr int kRowSpeedX = kWiiButtonCount, kRowSpeedY = kWiiButtonCount + 1, kRowBar = kWiiButtonCount + 2, kRowDefaults = kWiiButtonCount + 3;
-constexpr int kControlRows = kWiiButtonCount + 4;
+constexpr int kRowSpeedX = kWiiButtonCount, kRowSpeedY = kWiiButtonCount + 1, kRowDefaults = kWiiButtonCount + 2;
+constexpr int kControlRows = kWiiButtonCount + 3;
 static_assert(kControlRows <= kWsportsMenuRows);
 constexpr float kDefaultYaw = 35.0f, kDefaultPitch = 25.0f;
 
@@ -1081,13 +1023,6 @@ void ControlsInput(int direction, int vertical, bool action) {
   if (vertical) g_menuFocus = (g_menuFocus + vertical + kControlRows) % kControlRows;
   if (g_menuFocus == kRowSpeedX || g_menuFocus == kRowSpeedY) {
     if (direction) AdjustSpeed(g_menuFocus == kRowSpeedX, direction);
-  } else if (g_menuFocus == kRowBar) {
-    if (direction) {
-      g_settings.sensorBar = (g_settings.sensorBar + direction + 3) % 3;
-      SaveControlValue("sensor_bar", static_cast<float>(g_settings.sensorBar));
-      SaveControlValue("bar_sideways", g_settings.barSideways = 0);
-      SaveControlValue("bar_below", g_settings.barBelow = 0);
-    }
   } else if (g_menuFocus == kRowDefaults) {
     if (action) {
       const int set = MenuButtonSet();
@@ -1273,15 +1208,6 @@ void RebuildMenuView() {
     Row(v, "Pointer speed, sideways", value, true);
     std::snprintf(value, sizeof(value), "%d %%", SpeedPercent(g_settings.pointerPitch, kDefaultPitch));
     Row(v, "Pointer speed, up and down", value, true);
-    const char* bar = "off";
-    char barText[40];
-    if (g_settings.sensorBar != 0) {
-      const char* state = "no right Joy-Con";
-      for (const Channel& c : g_channels) if (HasCamera(c)) { state = SensorBarState(c); break; }
-      std::snprintf(barText, sizeof(barText), "%s TV: %s", g_settings.sensorBar == 1 ? "above" : "below", state);
-      bar = barText;
-    }
-    Row(v, "Sensor bar", bar, true);
     Row(v, "Back to the standard buttons", "", false, true);
     v.focus = g_menuFocus;
     v.capturing = g_menuCapture >= 0;
@@ -1661,14 +1587,6 @@ uint32_t MapButtons(const Channel& c, u64 held) {
     map(HidNpadButton_AnySR, kBtnC);
   }
   // Without a D-pad on this Joy-Con the stick drives the remote's.
-  if (CameraFirst(c)) {  // the Joy-Con is turned round, and its stick with it
-    const u64 was = held;
-    held &= ~static_cast<u64>(HidNpadButton_StickRUp | HidNpadButton_StickRDown | HidNpadButton_StickRLeft | HidNpadButton_StickRRight);
-    if (was & HidNpadButton_StickRUp) held |= HidNpadButton_StickRDown;
-    if (was & HidNpadButton_StickRDown) held |= HidNpadButton_StickRUp;
-    if (was & HidNpadButton_StickRLeft) held |= HidNpadButton_StickRRight;
-    if (was & HidNpadButton_StickRRight) held |= HidNpadButton_StickRLeft;
-  }
   const bool nunchuk = NunchukShown(c) && c.hasNunchuk;
   if (held & (HidNpadButton_StickLUp | HidNpadButton_StickRUp)) out |= (nunchuk ? 0 : kBtnUp);
   if (held & (HidNpadButton_StickLDown | HidNpadButton_StickRDown)) out |= (nunchuk ? 0 : kBtnDown);
@@ -1859,7 +1777,8 @@ bool ProcessMotionPlus(uint32_t chan, Channel& c, Sample& s, uint32_t hold, bool
   Memory::Write32(work + kMplsLearnRadius, 0);
   std::array<float, 9> current;
   for (int i = 0; i < 9; ++i) current[i] = ReadFloat(work + kMplsDirState + i * 4);
-  c.pose.ObserveReset(current, c.pointer.chosen ? &c.pointer.heading : nullptr);
+  const bool asked = c.pressedAt != 0 && armTicksToNs(armGetSystemTick() - c.pressedAt) < 500'000'000;
+  c.pose.ObserveReset(current, c.pointer.chosen ? &c.pointer.heading : nullptr, asked);
 
   // Match the tracker's midpoint integral. Fold very fast rates into the
   // solver's range and compensate time. No Euler substeps are necessary
@@ -1929,16 +1848,6 @@ Sample HeldSample(Channel& c, uint32_t chan) {
 void TakeMotion(uint32_t chan, Channel& c, uint8_t mode) {
   const u64 start = armGetSystemTick();
   pointing::SampleAge age;
-  if (const bool round = CameraFirst(c); round != c.turnedRound) {
-    // The sensor bar was switched on or off: every axis of the hand has changed, so what is known about it is void.
-    c.turnedRound = round;
-    c.tracker = {};
-    c.pointer = {};
-    c.bar.history = {};
-    c.bar.seen = false;
-    c.pose = {};
-    c.recentre = true;
-  }
   const size_t got = c.hasRemote ? TakeReports(chan, 0, c.lastSampling, c.reports, &age) : 0;
   const size_t gotNunchuk = c.hasNunchuk ? TakeReports(chan, 1, c.seenNunchuk, c.nunchukReports) : 0;
   const std::vector<Report>&states = c.reports, &nunchuk = c.nunchukReports;
@@ -1946,11 +1855,12 @@ void TakeMotion(uint32_t chan, Channel& c, uint8_t mode) {
   const bool anyGrip = c.style & (HidNpadStyleTag_NpadHandheld | HidNpadStyleTag_NpadFullKey);
   constexpr float kRadians = kTau / 360.0f;
   // The newest sample is up to 15 ms old, another age every frame: what is shown is brought to the moment of the read.
-  const float behind = age.Age(joycon_ir::Now());
+  const float behind = age.Age(Now());
   for (size_t i = gotNunchuk; i-- > 0;) {
     const HidSixAxisSensorState& other = nunchuk[i].state;
     const HidVector turn = RightJoyConFrame(other.angular_velocity, !c.remoteIsLeft), acc = RightJoyConFrame(other.acceleration, !c.remoteIsLeft);
-    c.otherHand.Update({turn.x * kTau, turn.y * kTau, turn.z * kTau}, {acc.x, acc.y, acc.z}, nunchuk[i].dt);
+    c.otherHand.Update({turn.x * kTau, turn.y * kTau, turn.z * kTau}, {acc.x, acc.y, acc.z}, nunchuk[i].dt,
+                       [&c] { return AtRest(c.nunchuk); });
     c.partner.Add(ToKpad(Hid(c.otherHand.force * -1.0f)));
   }
   float covered = 0;
@@ -1958,21 +1868,21 @@ void TakeMotion(uint32_t chan, Channel& c, uint8_t mode) {
   for (size_t i = got; i-- > 0;) {
     const float dt = states[i].dt;
     covered += dt;
-    const fusion::V3 turn = InHand(c, RightJoyConFrame(states[i].state.angular_velocity, c.remoteIsLeft));
-    const fusion::V3 acc = InHand(c, RightJoyConFrame(states[i].state.acceleration, c.remoteIsLeft));
+    const fusion::V3 turn = InHand(RightJoyConFrame(states[i].state.angular_velocity, c.remoteIsLeft));
+    const fusion::V3 acc = InHand(RightJoyConFrame(states[i].state.acceleration, c.remoteIsLeft));
     c.tracker.Update({turn.x * kTau * g_settings.gyroSign[0], turn.y * kTau * g_settings.gyroSign[1],
-                      turn.z * kTau * g_settings.gyroSign[2]}, {acc.x, acc.y, acc.z}, dt);
+                      turn.z * kTau * g_settings.gyroSign[2]}, {acc.x, acc.y, acc.z}, dt, [&c] { return AtRest(c.remote); });
     const fusion::Quat attitude = c.tracker.Attitude();
-    if (CameraFirst(c)) c.bar.history.Add(states[i].time + age.least, attitude);
     c.shown = c.tracker.Ahead(behind, dt, 0.5f);
+    if (i == 0 && c.handReset) {  // the player set the paddle or the sword straight
+      c.handReset = false;
+      if (c.pointer.placed && std::fabs(c.pointer.x) <= 1.1f && std::fabs(c.pointer.y) <= 1.1f) c.pose.Face(c.pointer.heading);
+      else c.recentre = c.recentrePointer = true;
+    }
     if (!c.pointer.placed && c.tracker.seconds > 0.3f) c.pointer.Centre(attitude, false, anyGrip);
     if (i == 0 && c.recentrePointer && c.tracker.seconds > 0.1f) {
       c.recentrePointer = false;
       c.pointer.Centre(attitude, true, anyGrip);
-      if (CameraFirst(c) && c.bar.Calibrate(c.pointer, joycon_ir::Now())) {
-        SaveControlValue("bar_sideways", g_settings.barSideways = c.bar.sideways);
-        SaveControlValue("bar_below", g_settings.barBelow = c.bar.below);
-      }
     }
     if (c.pointer.placed) {
       c.pointer.Update(c.tracker, dt, std::max(g_settings.pointerYaw, 1.0f) * kRadians,
@@ -2016,8 +1926,6 @@ void TakeMotion(uint32_t chan, Channel& c, uint8_t mode) {
   }
   if (got == 0) return;
   c.partner.Settle(covered);
-  const float by = WatchBar(chan, c, covered);
-  if (by != 0 && c.pose.active) c.pose.Follow(by);
   const u64 took = armGetSystemTick() - start;
   c.workTicks += took;
   c.worstTicks = std::max(c.worstTicks, took);
@@ -2075,6 +1983,7 @@ void Step(uint32_t chan, bool read) {
   const u64 held = padGetButtons(&c.pad);
   WatchSelectorButton(c, held, now);
   c.hold = MapButtons(c, held);
+  if (c.hold & (kBtnA | kBtnB)) c.pressedAt = now;
   const uint8_t mode = RequestedMplsMode(chan);
   if (mode != c.mplsMode) {
     std::fprintf(stderr, "[mpls] chan %u: mode %u -> %u\n", chan, c.mplsMode, mode);
@@ -2096,9 +2005,8 @@ void Step(uint32_t chan, bool read) {
   // A pair: the Nunchuk half's stick. One Joy-Con: its own, for the emulated Nunchuk.
   const bool ownStick = !c.hasNunchuk && !(c.style & (HidNpadStyleTag_NpadHandheld | HidNpadStyleTag_NpadFullKey));
   const HidAnalogStickState stick = padGetStickPos(&c.pad, c.remoteIsLeft != ownStick ? 1 : 0);
-  const float round = ownStick && CameraFirst(c) ? -1.0f : 1.0f;
-  c.stickX = round * stick.x / 32767.0f;
-  c.stickY = round * stick.y / 32767.0f;
+  c.stickX = stick.x / 32767.0f;
+  c.stickY = stick.y / 32767.0f;
 
   TakeMotion(chan, c, mode);
   if (!due) return;
@@ -2244,6 +2152,11 @@ void WriteStatus(uint32_t a, const Channel& c, const Sample& s, const Sample* ol
 // The DVD hook is shared with both titles. Physical orientation has no
 // sport-specific return spring.
 extern "C" void WsportsNoteDiscFile(const char*) {}
+
+// Table tennis and swordplay: Down, or A and B at the start of a match, says "my hand points at the TV".
+extern "C" void WsportsHandReset(uint32_t chan) {
+  if (chan < kChannels) g_channels[chan].handReset = true;  // with the next sample; this is the thread that takes them
+}
 
 extern "C" int WsportsToastLines(char (*lines)[64], int maxLines) {
   const u64 now = armGetSystemTick();
@@ -2461,7 +2374,6 @@ extern "C" void kartpad_sensors_stop() {
     }
     svcSleepThread(1'000'000);
   }
-  g_cameras.Stop();
   if (g_resetAssignment) ResetAssignment();
   RestoreGpuProfile();
   RestoreCpu();

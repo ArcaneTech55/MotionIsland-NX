@@ -125,8 +125,10 @@ class Estimator {
     if (window >= kWindow) Correct();
   }
 
-  // A measurement of the gyro's rate at rest.
+  // A measurement of the gyro's rate at rest. It is a sure one: far from what was thought, it is the thought that was wrong.
   void MeasureBias(V3 rate, float sigma) {
+    const float far = Norm(rate - bias);
+    if (far > 2.0f * BiasDoubt()) SetDiagonal(kB, far);
     const float z[3] = {rate.x - bias.x, rate.y - bias.y, rate.z - bias.z};
     for (int i = 0; i < 3; ++i) Scalar(kB + i, z[i], sigma * sigma);
     Apply();
@@ -153,14 +155,12 @@ class Estimator {
   WUHU_TUNED float kScale = 0.004f;       // the gyro's scale error, by the angle turned
   // How fast a hand is when it is not swinging, and for how long at a time.
   WUHU_TUNED float kPace = 0.7f, kPaceTime = 0.35f;
-  WUHU_TUNED float kStir = 0.003f;
-  WUHU_TUNED float kLean = 0.0010f;   // rad/s
   WUHU_TUNED float kArm = 1.0f;       // m: a swing's speed by its rate
   WUHU_TUNED float kClipped = 25.0f;  // g
   float p[kN][kN]{};
   float dx[kN]{};
   V3 lastRate, axes[3], push;
-  float window = 0, turned = 0, rough = 0, fastest = 0, clipped = 0, stirred = 0;
+  float window = 0, turned = 0, rough = 0, fastest = 0, clipped = 0;
   // A quiet controller must read 1 g.
   V3 calmForce;
   float calm = 0;
@@ -214,7 +214,9 @@ class Estimator {
   // For a faulty sensor only: take the direct solution when the filter has lost its way.
   void Rescue() {
     V3 up, off;
-    if (weight < 1.0f || !Solve(up, off) || (!faulty && Norm(off) < 0.4f)) return;
+    // The solution leans on the gyro's turning over many seconds: a drift not yet measured makes up an error by itself.
+    const float least = 0.4f + 80.0f * BiasDoubt();
+    if (weight < 1.0f || !Solve(up, off) || (!faulty && Norm(off) < least)) return;
     solved = faulty = true;
     const V3 here = Back(spin, up * (1.0f / Norm(up)));  // up, in the hand
     const V3 thought = Rotate(q, here);
@@ -277,7 +279,6 @@ class Estimator {
 
   void Correct() {
     const float t = window;
-    stirred = stirred * std::exp(-t / 1.5f) + turned;
     Predict(t);
     if ((sinceRescue += t) > 0.5f) sinceRescue = 0, Rescue();
     // Correlated from one window to the next, so each counts for its share of the time it stays the same.
@@ -340,10 +341,10 @@ class Estimator {
     float k[kN];
     for (int i = 0; i < kN; ++i) k[i] = p[i][at] / s;
     if (at >= kV) {
-      // The hand model is only a model. What it cannot see, the direction about the vertical, it may not turn; and the
-      // lean that swings leave in it is no gyro bias, however often it is seen.
-      k[2] = 0;
-      for (int i = kB; i < kB + 3; ++i) k[i] *= std::max(1.0f - Sq(kLean + kStir * stirred) / p[i][i], 0.0f);
+      // The hand model is only a model. What it cannot see, the direction about the vertical, it may not turn. And it
+      // says nothing about the gyro's rest rate: that is measured at rest (Rest) and nowhere else, so no way of moving
+      // the hand can be taken for a sensor error. The filter still knows how unsure that rate is.
+      k[2] = k[kB] = k[kB + 1] = k[kB + 2] = 0;
     }
     for (int i = 0; i < kN; ++i) dx[i] += k[i] * left;
     float row[kN];
@@ -361,101 +362,48 @@ class Estimator {
     for (float& v : dx) v = 0;
   }
 };
-// Lying on a table, or held as still as a hand can. The table is a sure measurement; a quiet hand may well be
-// turning slowly, so it is a weak one that only many such moments add up.
+// A Joy-Con that lies still. Only here is the gyro's rest rate ("bias") measured. Held in a hand it is never still: a
+// hand sways and trembles, and a slow aim is a movement the player means. Four signs, all for kLong seconds: the rate
+// keeps to one value sample by sample, its smoothed value (a hand's tremor and sway) even more so, the acceleration
+// does not change, and gravity stays where it was between the two halves (a slow tilt).
 struct Rest {
-  V3 mean, meanAcc;
-  float still = 0;
-  static constexpr float kFirst = 3.0f, kLongest = 6.0f, kPatience = 30.0f;  // s
-  static constexpr float kQuiet = 0.007f, kAim = 12.0f, kSway = 1.5f, kAlike = 0.003f, kBrief = 0.008f, kMoving = 0.06f, kSlow = 3.0f, kHalves = 0.5f, kEven = 0.02f, kSpan = 0.08f;  // rad/s: the first moment's doubt
-  V3 alike;          // what the quiet moments have shown lately,
-  float agreed = 0;  // and for how many seconds of them
-  V3 firstUp;
-  bool otherPose = false;
-  float turned = 0;  // rad about the vertical at that same rate, if it was a turn
-  // Gravity shows every turn but one about the vertical, so only that part can be an aim taken for an error.
-  static constexpr float kDeliberate = 0.006f;  // rad/s: nobody aims more slowly than that on purpose
-  static constexpr float kTooFar = 0.7f;        // rad: nor at one unchanging rate across more than a screen
-  V3 slow, sum, sumSlow, early, firstAcc, lastAcc;
-  float seconds = 0, weight = 0, split = 0, square = 0;
-  float period = kFirst;  // of this quiet moment: longer and longer until the hand moves
-  void Update(V3 r, V3 acc, float dt, Estimator& rate) {
-    if (Norm(r) > 0.09f || (still > 0 && (Norm(r - mean) > 0.010f || Norm(acc - meanAcc) > 0.015f))) {
-      mean = r;
-      meanAcc = acc;
+  static constexpr float kLong = 1.5f;       // s
+  static constexpr float kMost = 0.09f;      // rad/s, 5 deg/s: no sensor's rest rate is larger
+  static constexpr float kNoise = 0.022f;    // rad/s, one sample against the mean
+  static constexpr float kSway = 0.0045f;    // rad/s, the smoothed rate against the mean
+  static constexpr float kShake = 0.020f;    // g
+  static constexpr float kTilt = 0.0022f;    // g, one half against the other: 0.13 degrees
+  V3 slow;             // the rate over the last third of a second
+  V3 found;            // the measured rest rate, when `ready`
+  bool ready = false;  // for one sample; the caller may still ask the system before it is used
+  float still = 0;     // s
+  uint32_t times = 0;  // measurements so far
+  void Update(V3 r, V3 acc, float dt) {
+    ready = false;
+    slow = slow + (r - slow) * std::min(dt * 3.0f, 1.0f);
+    soft = still > 0 ? soft + (r - soft) * std::min(dt * 30.0f, 1.0f) : r;
+    if (dt > 0.02f || Norm(r) > kMost || (still > 0 && (Norm(r - mean) > kNoise || Norm(acc - meanAcc) > kShake || (still > 0.4f && Norm(soft - mean) > kSway)))) {
       still = 0;
-    } else {
-      still += dt;
-      const float k = std::min(dt / still, 1.0f);
-      mean = mean + (r - mean) * k;
-      meanAcc = meanAcc + (acc - meanAcc) * k;
-      if (still >= 1.0f) {
-        rate.MeasureBias(mean, 0.0003f);
-        still = agreed = 0;
-        seconds = 0;
-        return;
-      }
-    }
-    const float g = Norm(acc);
-    slow = slow + (r - slow) * std::min(dt * kSlow, 1.0f);
-    if (dt > 0.02f || Norm(r - rate.bias) > 0.30f || Norm(slow - rate.bias) > kMoving || std::fabs(g - 1.0f) > 0.25f || (seconds > 0.2f && Norm(lastAcc - firstAcc) > kSpan)) {
-      seconds = 0;
-      period = kFirst;
       return;
     }
-    if (seconds == 0) {
-      firstAcc = lastAcc = acc;
-      sum = sumSlow = early = {};
-      weight = split = square = 0;
-    }
-    // Tapered at both ends: a fraction of a tremor's cycle there otherwise looks like a steady turn.
-    const float u = std::min((seconds + 0.5f * dt) / period, 1.0f);
-    const float shape = u * (1.0f - u), w = dt * shape * shape;
-    sum = sum + r * w;
-    sumSlow = sumSlow + slow * w;
-    square += Dot(slow, slow) * w;
-    weight += w;
-    seconds += dt;
-    if (seconds <= period * 0.5f) early = sum, split = weight;
-    if (seconds <= 0.2f) firstAcc = firstAcc + (acc - firstAcc) * (dt / seconds);
-    lastAcc = lastAcc + (acc - lastAcc) * std::min(dt / 0.1f, 1.0f);
-    if (seconds < period) return;
-    seconds = 0;
-    if (split <= 0 || weight <= split) return;
-    const V3 measured = sum * (1.0f / weight), a = early * (1.0f / split), b = (sum - early) * (1.0f / (weight - split));
-    // A hand that keeps its place wanders about it, so the mean over a longer moment is surer by its length. The
-    // faster it seems to turn, the more likely it is a slow aim: that counts for little, and as much to either side.
-    float doubt = kQuiet * kFirst / period;
-    const float known = rate.BiasDoubt(), off = Norm(measured - rate.bias);
-    const float uneven = Norm(a - b);
-    const bool steady = uneven < kEven && Norm(measured) < 0.025f;
-    const V3 middle = sumSlow * (1.0f / weight);
-    const float sway = std::sqrt(std::max(square / weight - Dot(middle, middle), 0.0f));
-    const float part = kFirst / period;  // a sway cancels out over several of its cycles
-    doubt = std::max({doubt, kBrief * part * part, kSway * sway * part * part, kHalves * uneven});
-    // Nobody turns at one and the same slow rate for long, in this pose and the next: that is the sensor's own error.
-    bool mayAim = true;
-    if (steady) {
-      const bool same = Norm(measured - alike) < std::max(kAlike, doubt);
-      agreed = same ? agreed + period : period;
-      // A sensor's error belongs to the sensor, a slow turn to the room: only when the hand has been held in another way
-      // meanwhile, and the rate in the hand's own axes is still the same, can the two be told apart.
-      const V3 up = lastAcc * (-1.0f / std::max(Norm(lastAcc), 0.1f));
-      if (!same) firstUp = up, otherPose = false;
-      else if (Dot(up, firstUp) < 0.90f) otherPose = true;
-      alike = same ? alike + (measured - alike) * (period / std::min(agreed, 30.0f)) : measured;
-      const float aside = std::fabs(Dot(alike, up));
-      turned = same ? turned + aside * period : aside * period;
-      mayAim = aside > kDeliberate && turned < kTooFar;
-    }
-    if (agreed < kPatience || (!otherPose && mayAim)) {
-      doubt = std::max(doubt, kAim * Norm(measured));
-      if (off > 2.0f * std::sqrt(known * known + doubt * doubt)) doubt = std::max(doubt, 2.0f * off);
-    }
-    if (steady) rate.MeasureBias(measured, doubt);
-    // An uneven moment is looked at for longer, not simply again: short ones would only ever catch a sway at its crest.
-    period = std::min(period * 2.0f, kLongest);
+    if (still == 0) mean = r, meanAcc = acc, soft = r, first = second = {}, firstTime = secondTime = 0;
+    still += dt;
+    const float k = std::min(dt / still, 1.0f);
+    mean = mean + (r - mean) * k;
+    meanAcc = meanAcc + (acc - meanAcc) * k;
+    if (still < kLong * 0.5f) first = first + acc * dt, firstTime += dt;
+    else second = second + acc * dt, secondTime += dt;
+    if (still < kLong) return;
+    still = 0;
+    if (firstTime <= 0 || secondTime <= 0 || Norm(first * (1.0f / firstTime) - second * (1.0f / secondTime)) > kTilt) return;
+    found = mean;
+    ready = true;
+    ++times;
   }
+
+ private:
+  V3 mean, meanAcc, soft, first, second;
+  float firstTime = 0, secondTime = 0;
 };
 
 // What the rest of the program sees: one per Joy-Con.
@@ -465,14 +413,20 @@ struct Tracker {
   V3 bias, rate, last;  // rad/s; `rate` without the bias, `last` the one before
   V3 force;             // g, up at rest: the acceleration without the sensor's offset
   float seconds = 0;
-  void Update(V3 raw, V3 acc, float dt) {
-    rest.Update(raw, acc, dt, filter);
+  // `sure`: asked when the controller seems to lie still, before its rate is taken for the rest rate.
+  template <typename Sure>
+  void Update(V3 raw, V3 acc, float dt, Sure sure) {
+    rest.Update(raw, acc, dt);
+    if (rest.ready && sure()) filter.MeasureBias(rest.found, 0.0004f);
     last = seconds > 0 ? rate : raw - filter.bias;
     filter.Update(raw, acc, dt);
     bias = filter.bias;
     rate = raw - bias;
     force = acc * -1.0f - filter.offset;
     seconds += dt;
+  }
+  void Update(V3 raw, V3 acc, float dt) {
+    Update(raw, acc, dt, [] { return true; });
   }
   Quat Attitude() const { return filter.q; }
   V3 Up() const { return Back(filter.q, {0, 0, 1}); }
