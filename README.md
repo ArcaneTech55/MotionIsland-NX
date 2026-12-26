@@ -16,8 +16,8 @@ processor. It is not an emulator. [What this fork adds](#upstream-and-this-fork)
 > your own disc. Do not share the NROs you build: they contain translated game code.
 
 > [!NOTE]
-> **Status of 1.7:** builds, and passes its simulations and PC tests, some of them inside the running game. How it feels has **not yet been
-> confirmed on a Switch**. [docs/HARDWARE-TESTS.md](docs/HARDWARE-TESTS.md) lists what is open. Reports are welcome.
+> **Status of 1.8:** builds, and passes its simulations and PC tests, some of them inside the running games. How it plays and how fast it
+> runs have **not yet been confirmed on a Switch**. [docs/HARDWARE-TESTS.md](docs/HARDWARE-TESTS.md) lists what is open. Reports are welcome.
 
 ## Features
 
@@ -30,13 +30,21 @@ processor. It is not an emulator. [What this fork adds](#upstream-and-this-fork)
 - Gyro drift is only measured while a Joy-Con verifiably lies still. A movement is never taken for drift
 - Sensors are read on a thread of their own every 4 ms, independent of the frame rate, and no sample is dropped or used twice
 - Direction and pointer are brought forward to the moment the game reads them, so the age of a radio packet does not show as lag or jitter
-- The pointer is a real ray through the screen's plane, from the gyro alone. No sensor bar is needed or supported
+- The pointer is a real ray through the screen's plane, from the gyro alone. No sensor bar is needed or supported. It tells the movement
+  you mean from the tremble of the hand, so it stands like a mouse pointer and still moves at once
 - One stick click recentres at once
 
-**Speed, picture and sound** (versions 1.2 to 1.5 of this work, see the [changelog](CHANGELOG.md))
+**Controllers**
+- A right and a left Joy-Con become one player by themselves: the right one is the Wii Remote, the left one the Nunchuk
+- Players keep their number, and their centre and drift, through sleep, an empty battery and reconnecting. The lights on the Joy-Cons show it
+- No press is needed to join; a line at the start says what can be changed. Hold SL and SR for a second to split a
+  pair into two players, and again to join them
+
+**Speed, picture and sound** (mostly versions 1.2 to 1.5 of this work, see the [changelog](CHANGELOG.md))
 - Native replacements for the hottest routines of Swordplay Showdown, checked against the translated code
 - Sound on a host thread of its own, disc reads and saves in the background
 - Ordered texture and palette updates; shaders for every known pipeline compiled in advance
+- `speed.txt` beside each game says after a session how fast every sport ran on your console
 
 **WuhuMotion Lab**, a small stand-alone test program, shows what a Joy-Con really reports and records it for analysis.
 
@@ -44,38 +52,38 @@ processor. It is not an emulator. [What this fork adds](#upstream-and-this-fork)
 
 Everything in this table was measured **on a PC**, in simulation or in the PC test build. Console results will be added when there are any.
 
-| What | 1.6 | 1.7 |
+| What | 1.7 | 1.8 |
 |---|---:|---:|
-| **In the running game:** angle between the Joy-Con and the paddle, mean / worst | 14.0° / 64° | **0.0° / 0.0°** |
-| **In the running game:** angle between the Joy-Con and the sword, mean / worst | 13.7° / 68° | **0.0° / 0.0°** |
-| Two players moving differently at once, same angle, both sports | not measured | **0.0° for both** |
-| Four players, Wii Sports' controller code: change in one player's pointer and acceleration caused by the others, or by standing up to 52° to the side | not measured | **none, bit for bit** |
-| Drift measurements taken while a hand holds the Joy-Con (simulated hands, 0 is right) | many, by design | **0** |
-| Worst heading error in a sport, sensor without drift: mean of 27 cases | 1.35° | **0.24°** |
-| Pointer's false movement per frame while aiming, picture 33 ms late (RMS) | 0.160° | **0.142°** |
+| Pointer held still by a normal hand, movement per frame (1920x1080) | 1.05 px | **0.68 px** |
+| The same, a shaky hand | 7.30 px | **1.71 px** |
+| Pointer past the target after a quick move, normal hand: mean / worst | 2.0 / 20.0 px | **1.3 / 13.5 px** |
+| Delay of the pointer in moves of a few degrees, normal hand | **8 ms** | 22 ms |
+| Direction of a sword at the moment of the read, cuts (RMS) | 1.25° | **1.12°** |
+| Wii Sports' own code: distance from where the hand points, mean / 95 % | 0.62° / 2.68° | **0.33° / 0.86°** |
+| Boxing and leaning in Baseball, same movements | | identical |
+| 98 simulated swings: seen by tennis' first test / its stricter second one | 98 / 89 | 98 / 87 |
+| Joy-Cons joining, splitting, sleeping, returning in another order: 12 stories, 4 ways the system can behave, both games | | 96 of 96 right |
+| Code in the Switch build, Resort / Wii Sports | 50.0 / 31.4 MB | **45.7 / 30.0 MB** |
 
-The first two rows follow a Joy-Con with known angles through swings and rolls. They show that the game uses the right angle, not that a
-real Joy-Con's angle is known to that precision; that is the filter's job:
+The paddle and the sword of Resort still have exactly the Joy-Con's angle, as since 1.7 (14° off on average before).
 
-| Simulated, three minutes without putting the Joy-Con down | 1.5 | 1.6 | 1.7 |
+**What got worse, and what did not get better.** The calmer pointer is 14 ms later in small moves. It is also led by 8 ms instead of 25: that
+takes about a third off the overshoot, but on a TV that needs 33 ms for its picture the pointer trails a quick move by a little more (1.99° instead of
+1.68° RMS). `pointer_ahead 25` in `controls.cfg` gives the old lead back. Drift in a Joy-Con that is never put down is as in 1.7: with
+0.3 °/s of drift left, 30° after three minutes. Two seconds on a table measure it, and a stick click recentres.
+
+| Simulated, three minutes without putting the Joy-Con down | 1.5 | 1.6 | 1.7 and 1.8 |
 |---|---:|---:|---:|
 | Tilt error, typical Joy-Con: median / 95 % / worst | 2.12° / 3.12° / 20.6° | 0.56° / 2.11° / 3.7° | 0.61° / 2.12° / 3.7° |
-| Tilt error, poorly calibrated Joy-Con: median / 95 % / worst | 4.36° / 6.54° / 22.8° | 1.18° / 4.73° / 9.0° | 1.43° / 4.79° / 9.1° |
 | Heading error, typical Joy-Con: mean / worst | 7.9° / 22.3° | **6.7° / 17.3°** | 9.2° / 19.9° |
-| Direction at the moment of the read, sword cuts (RMS) | 5.16° | 1.24° | 1.25° |
-
-**What 1.7 gives up.** It no longer guesses drift in the hand, because that guess could not be told from a slow movement. A Joy-Con that is
-never put down therefore keeps the drift it has: with 0.04 °/s left, the heading is wrong by 11.5° instead of 8.7° at the worst moment, and
-with 0.3 °/s by about 15° more than in 1.6. Two seconds on a table measure it, and a stick click recentres. The table of 1.6 also gave the
-pointer's false movement as 0.234° -> 0.023°. That was for a screen without any delay; with a real one it was 0.257° -> 0.160°.
 
 Run them yourself: `python tools/motion-bench/run.py`. It compares with Madgwick, Mahony, xioTechnologies' Fusion and
-GamepadMotionHelpers too. The rows about the running game, the players and the 27 cases come from tests that run the games' own code and
-need your disc.
+GamepadMotionHelpers too. The rows about the games' code come from tests that need your disc.
 
 **Frame rate.** The games aim at 60 FPS. They hold it in most scenes with raised clocks. At stock clocks heavy scenes are expected to
 drop below it: older console logs show Swordplay Showdown needing more than one frame's time. 1.5 takes about 20 % off its busiest thread
-(PC), which may not be enough. 1.6 and 1.7 keep 1.5's speed work and add none.
+(PC), which may not be enough. 1.8 makes Resort's code 9 % smaller and Wii Sports' 4 %, which the PC does not reward (12.5 M cycles per frame in
+Basketball before and after) and the Switch's small instruction cache may. Please send `speed.txt` if a sport is slow for you.
 
 ## Install
 
@@ -103,9 +111,9 @@ The upstream project's [web installer](https://youlax.github.io/sports-collectio
 |---|---|
 | Recentre pointer and direction | Click the stick, pointing at the middle of the screen |
 | Measure the gyro's drift | Lay the Joy-Con on a table for two seconds |
+| Remote and Nunchuk for one player | Nothing: a right and a left Joy-Con belong together |
+| One Joy-Con for each of two players | Hold SL and SR for a second. The games remember it. The same again on one of them joins a pair |
 | Players, buttons, pointer speed | Hold + for 1.5 s (with one Joy-Con: press a stick, then hold + or - for 1.5 s) |
-| Remote and Nunchuk for one player | In the menu: left or right on the opposite Joy-Con |
-| Another player with one Joy-Con | In the menu: press a button on that Joy-Con |
 
 | Wii Remote | Right Joy-Con | Left Joy-Con |
 |---|---|---|
@@ -124,7 +132,8 @@ direction is then forward for this player only.
 | Key | Default | |
 |---|---:|---|
 | `pointer_yaw`, `pointer_pitch` | 35, 25 | Degrees from the middle to the edge of the screen |
-| `pointer_ahead` | 25 | Milliseconds the pointer is shown ahead, 0 to 40 |
+| `pointer_ahead` | 8 | Milliseconds the pointer is shown ahead, 0 to 40 |
+| `players_menu` | 0 | 1 opens the players menu at every start, as up to 1.7 |
 | `gyro_zero_drift` | 1 | The system's own drift correction: 0 loose, 1 standard, 2 tight |
 
 ## Architecture
@@ -178,7 +187,7 @@ python tools/motion-bench/run.py                 the simulations; needs clang++ 
 | Both ports, address maps, the first native controllers | [Alex](https://github.com/Alexgg1014) |
 | Launcher, web installer, players menu, PC builder, versions up to 1.1 | [youla](https://github.com/youlaX) and Alex |
 | Versions 1.2 to 1.5: loading, sound threads, texture ordering, native hot paths, first Kalman drift estimate | this fork |
-| Versions 1.6 and 1.7: everything in `source/motion`, WuhuMotion Lab, benchmark | this fork |
+| Versions 1.6 to 1.8: everything in `source/motion`, WuhuMotion Lab, benchmark | this fork |
 
 The commit history keeps upstream's commits as they were. This fork's work begins after `3b15c81`.
 

@@ -31,15 +31,16 @@ and palettes are recorded in order with the changes the game makes to them in me
 **Native routines.** Functions that take the most time are rewritten in C++/NEON and linked over the translated ones
 (`-Wl,--wrap`). Each was compared with the translated version on random input (10,000 to 60,000 calls) and had to give identical results.
 
-**Leaving.** `kartpad_sensors_stop` ends the sensor thread before the system services close.
+**Leaving.** The sound is muted first. `kartpad_sensors_stop` ends the sensor thread before the system services close. The homebrew loader's process
+lives on after a game, so what is not given back, such as the sound output, stays open until the console restarts.
 
 ## Performance work so far
 
 Measured in the PC test build with the same thread layout, in million cycles per frame of the game thread:
 
-| | 1.4 | 1.5 to 1.7 |
+| | 1.4 | 1.5 to 1.8 |
 |---|---:|---:|
 | Resort, Swordplay Showdown | 9.27 | 7.43 (−20 %) |
 
 Budget at the Switch's stock 1020 MHz: 17.0 M cycles per frame. The ARM cores need more cycles than a PC for the same work: older console
-logs show 18 to 28 M in heavy scenes. No recording of 1.5 or later on a console exists yet.
+logs show 18 to 28 M in heavy scenes. No recording of 1.5 or later on a console exists yet; `speed.txt` (`speed_report18.h`) is there to change that.

@@ -58,7 +58,7 @@ Compared in `tools/motion-bench` on simulated hands in six sports with the error
 | GamepadMotionHelpers | 3.9° | 9.5° | 33.2° |
 | Version 1.5 | 3.1° | 20.6° | 7.9° |
 | Version 1.6 | 2.1° | 3.7° | 6.7° |
-| **Version 1.7** | **2.1°** | **3.7°** | **9.2°** |
+| **Versions 1.7 and 1.8** | **2.1°** | **3.7°** | **9.2°** |
 
 The libraries ran with default settings close to them, not tuned for these movements, so this is a reason for a choice and not a verdict
 on them. The system's own fusion cannot be simulated. WuhuMotion Lab shows and records it beside ours.
@@ -80,6 +80,9 @@ each case; on a table it takes 1.5 s and is right to 0.013 °/s.
 
 ## Players
 
+`joycon_players.h` decides who holds what. It looks at the places the system reports and gives one order at a time, to join two Joy-Cons or to
+swap two places, until the system's numbers are the players' numbers. If the system refuses an order the player is kept all the same.
+
 Everything here exists once per Joy-Con: filter, drift, sample clock, pointer, direction. Nothing is shared, and nothing refers to the
 console or to the TV except the direction the player confirmed with a stick click. So it does not matter where the console stands or
 whether a player stands beside the TV. In the test four players with different movements, drift and directions of up to 52 degrees to the side
@@ -90,16 +93,22 @@ A sport may set "forward" itself, but only within half a second of a press of A 
 ## Time
 
 `SampleAge` compares each sample's own clock with its arrival. The smallest delay seen is the radio's; anything above it is waiting.
-`Tracker::Ahead` turns the attitude forward by that age with the current rate, less when the hand is braking, so a stop is not overshot.
+`Tracker::Ahead` turns the attitude forward by that age. It follows the rate and how the rate changes, since a straight line is off by a quarter
+of a degree after 15 ms in a cut. A braking hand comes to a stop there and is never turned back.
 Rates and accelerations go to the game unchanged.
 
 ## Pointing
 
 The pointer is where a ray from the controller meets the screen's plane (`tan`, not degrees). Centring stores a quaternion, so it works in
-any grip and at once. `Steady` calms tremor below about a tenth of a degree and lets go as soon as the hand moves. The controller's own
-orientation is never changed by the pointer, so a paddle cannot lock at the edge of the screen.
+any grip and at once. The controller's own orientation is never changed by the pointer, so a paddle
+cannot lock at the edge of the screen.
 
-**Ahead of the screen.** The pointer is drawn 25 ms ahead of the hand, since a TV shows the picture late. With 33 to 67 ms of delay this
-is nearer to the hand than 16 ms was; more than that starts to overshoot when the hand stops.
+**Tremble.** A hand trembles 7 to 12 times a second. Up to 1.7 the pointer's filter opened with the speed of that tremble, and leading the
+pointer made it twice as large. `Steady` tells the two apart by direction: over a tenth of a second a tremble adds up to nothing, a movement
+does not. It learns how strong the tremble usually is; what clearly exceeds it opens the filter within one sample. The lead is given in full
+only to a hand that surely moves.
+
+**Ahead of the screen.** The pointer is led by 8 ms (25 in 1.7). More would hide more of a TV's delay, and overshoot when the hand stops:
+in the simulation up to 20 pixels in 1.7, 13.5 now. `pointer_ahead` changes it.
 
 There was a sensor bar mode in 1.6, with the right Joy-Con's infrared camera. It lagged on a real Switch and was removed.

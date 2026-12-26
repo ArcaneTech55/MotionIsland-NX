@@ -4,6 +4,29 @@ Versions 1.2 and later are this fork's. 1.1 and 1.0 are upstream's ([Sports Coll
 "PC" and "simulated" mean measured in the PC test build or in simulation. Unless a line says otherwise, nothing after 1.1 has been
 confirmed by measurements on a console.
 
+## Version 1.8, both games
+
+Measured in simulations and in the PC test build; feel and speed still have to be confirmed on a console.
+
+- **Joy-Cons find their player by themselves.** A right and a left one are one player, Wii Remote and Nunchuk, without a menu and without
+  pressing a button. A player keeps number, centre and drift through sleep and reconnecting, also when the system hands the Joy-Cons back in
+  another order. SL and SR held for a second split or join a pair. The players menu no longer opens at the start (`players_menu 1`); hold +
+  for 1.5 s as before
+- **Only the remote recentres.** With a pair, a click of the Nunchuk's stick no longer moves the centre
+- **Pointer** rewritten: it separates the movement that is meant from the tremble of the hand by its direction. Standing still it moves a third
+  less with a normal hand and a quarter as much with a shaky one, and it overshoots less. It is led by 8 ms instead of 25. The price:
+  14 ms more delay in moves of a few degrees
+- **Direction between two samples** follows how the hand speeds up, brakes and curves, not a straight line (`Tracker::Ahead`)
+- **Sound stops when the game does.** Leaving waits for the game and writes the saves; the music went on meanwhile. The sound output was
+  never closed either, so each game started from the homebrew menu left one open behind
+- **Shaders**: 89 pipelines of Resort and 8 of Wii Sports that a console had met in play are compiled in advance now, so they no longer stutter
+  the first time
+- **Smaller code**: the test for a number format that these games never use is gone from every paired load and store. Resort's
+  code is 9 % smaller on the console, Wii Sports' 4 %. No gain in speed on a PC; on a console unknown
+- **`speed.txt`**: after each session, how fast every sport ran, how long it stalled and which thread was full. Written once, at the end.
+  `speed_report 0` in `perf.cfg` turns it off
+- Wii Sports: + and - pressed together no longer change the thread layout, a leftover of testing
+
 ## Version 1.7, both games
 
 Measured in simulations and in the PC test build; feel still has to be confirmed on a console.
