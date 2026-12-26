@@ -13,6 +13,8 @@
 
 #include "wsports_menu.h"
 
+extern "C" void kartpad_sync_clang_tls(void);  // clang_tls_switch.c: first thing on every thread made with threadCreate
+
 namespace {
 
 constexpr const char* kInstalledPath = "sdmc:/switch/wiisports-launcher/version.json";
@@ -74,6 +76,7 @@ size_t Sink(char* p, size_t size, size_t count, void* user) {
 }
 
 void CheckMain(void*) {
+  kartpad_sync_clang_tls();
   static Buffer body;
   body.size = 0;
   body.data[0] = 0;

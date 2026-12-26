@@ -28,7 +28,7 @@
 
 #include "kpad_motion.h"
 #include "motion_fusion.h"
-#include "joycon_memory.h"
+#include "sensor_reader.h"
 #include "joycon_players.h"
 #include "motion_input.h"
 #include "motion_pointing.h"
@@ -41,6 +41,9 @@ extern "C" int64_t WsportsMsSinceXfbPresent();
 extern "C" void WsportsDumpGuestThreads();
 extern "C" int64_t WsportsMsSinceDiscLoad();
 extern "C" void kartpad_fatal(const char* what, void* from) __attribute__((weak));  // main_switch.cpp
+extern "C" void kartpad_note_error(const char* text) __attribute__((weak));
+extern "C" char __start__;
+extern "C" void kartpad_sync_clang_tls(void);  // clang_tls_switch.c: first thing on every thread made with threadCreate
 
 namespace {
 
@@ -83,8 +86,6 @@ struct Settings {
   bool startMenu = false;  // controls.cfg players_menu 1: the players menu opens at the start, as up to 1.7
 };
 Settings g_settings;
-known::Memory g_known;  // each Joy-Con's drift from the evenings before
-constexpr const char* kKnownPath = "sdmc:/switch/wiisports/joycons.cfg";
 
 void LoadSettings() {
   std::FILE* f = std::fopen("sdmc:/switch/wiisports/controls.cfg", "r");
@@ -224,6 +225,7 @@ struct SensorRing {
 };
 SensorRing g_rings[kChannels][2];  // remote, Nunchuk
 Mutex g_ringLock;
+u64 g_reportsKept = 0, g_reportsLost = 0, g_longestGap = 0;  // of all controllers since the start, for motion.txt
 // kartpad_sensors_stop: no thread of this file may be in a system service when the services close.
 std::atomic<bool> g_stopping{false};
 UEvent g_stopEvent;
@@ -242,7 +244,9 @@ bool SleepUnlessStopping(u64 ns) {
 void PumpRing(SensorRing& r) {
   if (!r.on || g_stopping) return;
   HidSixAxisSensorState states[16]{};
-  const size_t got = hidGetSixAxisSensorStates(r.handle, states, 16);
+  const HidNpadSixAxisSensorLifo* list = sensor::ListOf(r.handle);
+  if (list == nullptr) return;
+  const size_t got = sensor::Newest(*list, states, 16, r.clock.started ? r.clock.last : 0);
   if (got == 0) return;
   // A Joy-Con that slept or reconnected counts from the start again; its reports were all taken for old ones.
   r.clock.Look(states[0].sampling_number);
@@ -252,7 +256,13 @@ void PumpRing(SensorRing& r) {
     const bool known = r.clock.started;
     const float dt = r.clock.Take(states[i].sampling_number, states[i].delta_time);
     if (dt <= 0) continue;
-    if (known) r.lost += states[i].sampling_number - before - 1;
+    if (known) {
+      const u64 gap = states[i].sampling_number - before - 1;
+      r.lost += gap;
+      g_reportsLost += gap;
+      g_longestGap = std::max(g_longestGap, gap);
+    }
+    ++g_reportsKept;
     r.age.Take(dt);
     r.ring[r.total++ % kReports] = {states[i], dt};
     fresh = true;
@@ -261,6 +271,7 @@ void PumpRing(SensorRing& r) {
 }
 
 void SensorMain(void*) {
+  kartpad_sync_clang_tls();
   while (SleepUnlessStopping(4'000'000)) {
     mutexLock(&g_ringLock);
     for (auto& channel : g_rings)
@@ -323,8 +334,6 @@ struct Channel {
   u64 lastSampling = 0;
   float posX = 0, posY = 0;
   fusion::Tracker tracker, otherHand;
-  bool tellKnown = false;  // another controller, which g_known has not heard of yet
-  uint32_t told = 0;       // measurements of the drift that g_known has
   pointing::Pointer pointer;
   bool recentrePointer = false;  // with the next sample
   u64 seenNunchuk = 0;
@@ -460,7 +469,6 @@ void AttachSensors(Channel& c, uint32_t chan, u32 style, u32 sides) {
   std::fprintf(stderr, "[motion] chan %u: system drift correction %d (0x%x)\n", chan, g_settings.zeroDrift, loose);
   WatchSensors(chan, c.hasRemote, c.remote, c.hasNunchuk, c.nunchuk);
   c.moved = false;
-  c.tellKnown = true;
   c.seenNunchuk = 0;
   c.otherHand = {};
   c.prevNunchuk = {0, -1, 0};
@@ -475,7 +483,6 @@ void AttachSensors(Channel& c, uint32_t chan, u32 style, u32 sides) {
     // previous assignment may be delivered to this player's next read.
     c.posX = c.posY = 0;
     c.tracker = {};
-    c.told = 0;
     c.pointer = {};
     c.recentrePointer = false;
     c.motion = {};
@@ -1668,26 +1675,9 @@ Sample HeldSample(Channel& c, uint32_t chan) {
   return s;
 }
 
-// Between the game's thread and the notes on each Joy-Con's drift (joycon_memory.h). Nothing here waits.
-void Remember(uint32_t chan, Channel& c) {
-  if (c.tellKnown) {
-    constexpr u32 kJoyCon = HidNpadStyleTag_NpadJoyDual | HidNpadStyleTag_NpadJoyLeft | HidNpadStyleTag_NpadJoyRight;
-    const bool joyCon = c.hasRemote && (c.style & kJoyCon);
-    if (joyCon ? g_known.Attached(chan, c.npad, c.remoteIsLeft ? 0 : 1, g_settings.zeroDrift) : g_known.Detached(chan)) c.tellKnown = false;
-    return;
-  }
-  fusion::V3 bias;
-  if (g_known.Take(chan, bias)) {
-    c.tracker.Know(bias);
-    std::fprintf(stderr, "[motion] chan %u: drift known from before: %.3f %.3f %.3f deg/s\n", chan, bias.x * 57.29578f, bias.y * 57.29578f, bias.z * 57.29578f);
-  }
-  if (c.told != c.tracker.measured && g_known.Measured(chan, c.tracker.filter.Certain())) c.told = c.tracker.measured;
-}
-
 // Every report since the last call becomes a sample at once, whoever asked.
 void TakeMotion(uint32_t chan, Channel& c) {
   const u64 start = armGetSystemTick();
-  Remember(chan, c);
   pointing::SampleAge age;
   const size_t got = c.hasRemote ? TakeReports(chan, 0, c.lastSampling, c.reports, &age) : 0;
   const size_t gotNunchuk = c.hasNunchuk ? TakeReports(chan, 1, c.seenNunchuk, c.nunchukReports) : 0;
@@ -2032,6 +2022,7 @@ extern "C" void aurora_switch_dk_compile_boost(bool on) __attribute__((weak));
 namespace {
 
 void WatchdogMain(void*) {
+  kartpad_sync_clang_tls();
   bool armed = false;
   int warned = 0;
   bool boosted = false;
@@ -2039,7 +2030,6 @@ void WatchdogMain(void*) {
   int64_t lastProgressMs = 0;
   int64_t lastLoopMs = 0;
   while (SleepUnlessStopping(500'000'000)) {
-    g_known.Serve(kKnownPath, known::AskSystem);
     const int64_t since = WsportsMsSinceXfbPresent();
     const int64_t now = static_cast<int64_t>(armGetSystemTick() / (armGetSystemTickFreq() / 1000));
     // Sleep mode freezes every thread, this one included, and the focus state never changes: run63
@@ -2117,6 +2107,7 @@ alignas(16) u8 __nx_exception_stack[0x10000];
 u64 __nx_exception_stack_size = sizeof(__nx_exception_stack);
 
 void __libnx_exception_handler(ThreadExceptionDump* e) {
+  kartpad_sync_clang_tls();  // the thread that crashed may have none: the handler then crashed too, and hid the cause
   static bool once = false;
   if (once) svcBreak(0, 0, 0);
   once = true;
@@ -2143,6 +2134,14 @@ void __libnx_exception_handler(ThreadExceptionDump* e) {
     }
   }
   FlushLog();  // first: the list below can fault again, and the log of the real crash was lost
+  if (kartpad_note_error) {  // and beside the settings, where a player finds it
+    char text[200];
+    std::snprintf(text, sizeof(text), "crash 0x%x at kartpad_full + 0x%llx, called from + 0x%llx, address %llx (thread %x)", e->error_desc,
+                  static_cast<unsigned long long>(e->pc.x - reinterpret_cast<u64>(&__start__)),
+                  static_cast<unsigned long long>(e->lr.x - reinterpret_cast<u64>(&__start__)),
+                  static_cast<unsigned long long>(e->far.x), threadGetCurHandle());
+    kartpad_note_error(text);
+  }
   WsportsDumpGuestThreads();
   FlushLog();
   svcBreak(0, 0, 0);
@@ -2175,6 +2174,11 @@ extern "C" void kartpad_sensors_stop() {
       break;
     }
     svcSleepThread(1'000'000);
+  }
+  if (std::FILE* f = std::fopen("sdmc:/switch/wiisports/motion.txt", "w")) {  // how good the radio was: about 200 reports a second
+    std::fprintf(f, "Joy-Con motion reports: %llu received, %llu lost, longest gap %llu\n", static_cast<unsigned long long>(g_reportsKept),
+                 static_cast<unsigned long long>(g_reportsLost), static_cast<unsigned long long>(g_longestGap));
+    std::fclose(f);
   }
   if (g_resetAssignment) ResetAssignment();
   RestoreGpuProfile();

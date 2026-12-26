@@ -15,6 +15,8 @@
 
 #include "wsports_menu.h"
 
+extern "C" void kartpad_sync_clang_tls(void);  // clang_tls_switch.c: first thing on every thread made with threadCreate
+
 namespace {
 
 #if defined(WSPORTS_MENU_RESORT)
@@ -323,6 +325,7 @@ bool DecodeTpl(const Bytes& d, Picture& p) {
 }
 
 void LoaderMain(void*) {
+  kartpad_sync_clang_tls();
   std::string openPath, openInner;
   Bytes archive, inner, tpl;
   bool archiveOk = false, innerOk = false;
