@@ -144,6 +144,7 @@ def stage(g, run, ws, logs):
     if g["project"] == "wsports":
         importlib.import_module("edits_14_sports").apply(ws)
     importlib.import_module("edits_15").apply(ws)
+    importlib.import_module("edits_18").apply(ws)
     p = wc / "translator/src/Translator.Core/Analysis/GuestNonvolatilePreservationAnalyzer.cs"
     text = p.read_bytes().decode("utf8")
     if text.count("{ 0x801A1F58u, 0x801938FCu }") != 1:
