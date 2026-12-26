@@ -31,6 +31,8 @@
 
 #include <switch.h>
 
+#include "kpad_motion.h"
+#include "motion_heading.h"
 #include "abi_bridge.h"
 #include "guest_interrupt_context.h"
 #include "hle_stubs.h"
@@ -44,7 +46,8 @@ extern "C" int64_t WsportsMsSinceDiscLoad();
 // Resort's KPAD MotionPlus code, translated: the per-sample solver and the reset the game uses to
 // recentre (PAL 800CFCB0 and 800CE180 in ResortCompiled).
 extern "C" void func_800D02B0(CpuContext*);
-extern "C" void func_800CE780(CpuContext*);
+
+extern "C" void kartpad_fatal(const char* what, void* from) __attribute__((weak));  // main_switch.cpp
 
 namespace {
 
@@ -96,7 +99,8 @@ struct Settings {
   int cpuMhz = 0;  // the same tab: 0 the system's, 1224 or 1428 MHz
   int fakeMotion = 0;  // test: 1 sensors off and L or R punches, 2 real sensors but one sample a frame
   float gyroSign[3] = {1, 1, 1};  // MotionPlus pitch, roll and yaw axes, if a console test shows one reversed
-  bool autoCentre = true;  // CentreHeading
+  bool autoCentre = true;  // align once when MotionPlus is enabled
+  float pointerAhead = 0.024f;  // seconds the pointer is shown ahead of the hand (controls.cfg pointer_ahead, in ms)
   bool mplsLog = false;  // one line a second with what the MotionPlus sends and gets back
 };
 Settings g_settings;
@@ -115,6 +119,7 @@ void LoadSettings() {
     else if (!std::strcmp(key, "acc_clamp")) g_settings.accClamp = value;
     else if (!std::strcmp(key, "pointer_yaw")) g_settings.pointerYaw = value;
     else if (!std::strcmp(key, "pointer_pitch")) g_settings.pointerPitch = value;
+    else if (!std::strcmp(key, "pointer_ahead")) g_settings.pointerAhead = std::clamp(value, 0.0f, 40.0f) / 1000.0f;
     else if (!std::strcmp(key, "record_motion")) g_settings.recordMotion = value != 0;
     else if (!std::strcmp(key, "cpu_mhz")) g_settings.cpuMhz = static_cast<int>(value);
     else if (!std::strcmp(key, "gpu_handheld")) g_settings.gpuHandheld = static_cast<int>(value);
@@ -177,22 +182,22 @@ HidVector RightJoyConFrame(const HidVector& v, bool left) {
 
 // KPAD frame: x right, y down, z backwards; at rest face up it reads (0, -1, 0).
 Vec ToKpad(const HidVector& a) {
-  const float c = g_settings.accClamp;
+  const float c = std::max(g_settings.accClamp, 0.0f);
   return {std::clamp(a.x * g_settings.accSign[0], -c, c), std::clamp(a.z * g_settings.accSign[1], -c, c),
           std::clamp(a.y * g_settings.accSign[2], -c, c)};
 }
 
-// What the game's MotionPlus solver takes, in rad/s, with the calibration WPADGetMplsCalibration_HLE gives. An
-// upright Joy-Con reports on right, tip and face; the solver wants (x, y, -z). It was (-x, -y, z) until
-// 2026-12-13, every rotation backwards: running the solver itself (800D02B0) on known movements, its "down" then
-// left gravity by up to 154 degrees and its tip pointed up to 148 degrees off after a swing, against 1 degree
-// with these signs (work/ppcsim, t2 to t4). libnx gives turns per second.
-Vec ToWiiGyro(const HidVector& v) {
-  return {v.x * kTau * g_settings.gyroSign[0], v.y * kTau * g_settings.gyroSign[1], -v.z * kTau * g_settings.gyroSign[2]};
-}
+// Joy-Con -> raw MotionPlus axes, before KPAD applies its own calibration.
+// The HID values have already been converted to radians per second.
+Vec ToWiiGyro(fusion::V3 v) { return {v.x, v.y, -v.z}; }
+
+// KPAD returns calibrated rates and angles in (-x, z, y) order in turns.
+Vec KpadRate(Vec gyro) { return {-gyro.x / kTau, -gyro.z / kTau, gyro.y / kTau}; }
 
 struct Sample {
-  Vec acc, nunchukAcc;
+  Vec acc{0, -1, 0}, nunchukAcc{0, -1, 0};
+  Vec gravity{0, -1, 0};  // KPAD frame, 1 g long: the acceleration without the hand's own (fusion::Tracker)
+  kpad::Motion motion;    // KPAD's own filter as of this sample
   float posX = 0, posY = 0;
   Vec gyro;  // MotionPlus frame, rad/s, rest bias removed
   float dt = 0.005f;
@@ -200,59 +205,56 @@ struct Sample {
   bool mplsValid = false;
 };
 
-// Rest rate of the gyro, in turns per second, learnt only while the Joy-Con lies still: a hand always trembles
-// more than this. The rule before it took every turn under 7 degrees/s for drift and cancelled it within half a
-// second, which is how fast a bow or a pointer is aimed.
-struct StillBias {
-  HidVector mean{}, bias{};
-  float duration = 0;
-  bool still = false;
-  HidVector Correct(const HidVector& v, float dt) {
-    const HidVector d{v.x - mean.x, v.y - mean.y, v.z - mean.z};
-    const auto len = [](const HidVector& a) { return std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z); };
-    if (len(v) > 0.008f || (duration > 0 && len(d) > 0.0016f)) {
-      mean = v;
-      duration = 0;
-      still = false;
-    } else {
-      duration += dt;
-      const float k = std::min(dt / duration, 1.0f);
-      mean = {mean.x + d.x * k, mean.y + d.y * k, mean.z + d.z * k};
-      if (duration >= 1.0f) {
-        bias = mean;
-        still = true;
-      }
-    }
-    if (still) return {};
-    return {v.x - bias.x, v.y - bias.y, v.z - bias.z};
-  }
-};
-
 // Every sensor report, kept by a small thread: the system keeps only the last 16 (80 ms), and what a longer
 // frame missed was a turn the game never heard of. That error stayed until the next re-centre.
 constexpr size_t kReports = 256;
+struct Report {
+  HidSixAxisSensorState state;
+  float dt;  // the time it covers, with what was lost before it (fusion::SampleClock)
+};
 struct SensorRing {
   HidSixAxisSensorHandle handle{};
   bool on = false;
-  u64 last = 0, total = 0;  // newest report's number; reports ever kept
-  std::array<HidSixAxisSensorState, kReports> ring{};
+  fusion::SampleClock clock;
+  u64 total = 0, lost = 0;  // reports ever kept; numbers never seen
+  std::array<Report, kReports> ring{};
 };
 SensorRing g_rings[kChannels][2];  // remote, Nunchuk
 Mutex g_ringLock;
+// kartpad_sensors_stop: no thread of this file may be in a system service when the services close.
+std::atomic<bool> g_stopping{false};
+UEvent g_stopEvent;
+Thread g_sensorThread, g_watchdogThread;
+std::atomic<bool> g_sensorThreadOn{false}, g_watchdogOn{false};
+void MakeStopEvent() {
+  static bool made = false;  // both threads are started by the game's thread
+  if (!std::exchange(made, true)) ueventCreate(&g_stopEvent, false);
+}
+// False once the process is ending.
+bool SleepUnlessStopping(u64 ns) {
+  if (!g_stopping) waitSingle(waiterForUEvent(&g_stopEvent), ns);
+  return !g_stopping;
+}
 
 void PumpRing(SensorRing& r) {
-  if (!r.on) return;
+  if (!r.on || g_stopping) return;
   HidSixAxisSensorState states[16]{};
   const size_t got = hidGetSixAxisSensorStates(r.handle, states, 16);
-  size_t fresh = 0;
-  while (fresh < got && states[fresh].sampling_number > r.last) ++fresh;
-  for (size_t i = fresh; i-- > 0;) r.ring[r.total++ % kReports] = states[i];
-  if (got) r.last = states[0].sampling_number;
+  if (got == 0) return;
+  // A Joy-Con that slept or reconnected counts from the start again; its reports were all taken for old ones.
+  r.clock.Look(states[0].sampling_number);
+  for (size_t i = got; i-- > 0;) {
+    const u64 before = r.clock.last;
+    const bool known = r.clock.started;
+    const float dt = r.clock.Take(states[i].sampling_number, states[i].delta_time);
+    if (dt <= 0) continue;
+    if (known) r.lost += states[i].sampling_number - before - 1;
+    r.ring[r.total++ % kReports] = {states[i], dt};
+  }
 }
 
 void SensorMain(void*) {
-  for (;;) {
-    svcSleepThread(20'000'000);
+  while (SleepUnlessStopping(20'000'000)) {
     mutexLock(&g_ringLock);
     for (auto& channel : g_rings)
       for (SensorRing& r : channel) PumpRing(r);
@@ -261,7 +263,6 @@ void SensorMain(void*) {
 }
 
 void WatchSensors(uint32_t chan, bool remoteOn, HidSixAxisSensorHandle remote, bool nunchukOn, HidSixAxisSensorHandle nunchuk) {
-  static Thread thread;
   static bool started = false;
   mutexLock(&g_ringLock);
   g_rings[chan][0] = {};
@@ -271,13 +272,15 @@ void WatchSensors(uint32_t chan, bool remoteOn, HidSixAxisSensorHandle remote, b
   g_rings[chan][1].handle = nunchuk;
   g_rings[chan][1].on = nunchukOn;
   mutexUnlock(&g_ringLock);
-  if (started) return;
+  if (started || g_stopping) return;
   started = true;
-  if (R_SUCCEEDED(threadCreate(&thread, SensorMain, nullptr, nullptr, 0x8000, 0x2B, -2))) threadStart(&thread);
+  MakeStopEvent();
+  if (R_SUCCEEDED(threadCreate(&g_sensorThread, SensorMain, nullptr, nullptr, 0x8000, 0x2B, -2)))
+    g_sensorThreadOn = R_SUCCEEDED(threadStart(&g_sensorThread));
 }
 
 // The reports since the last call, newest first.
-size_t TakeReports(uint32_t chan, int which, u64& seen, std::vector<HidSixAxisSensorState>& out) {
+size_t TakeReports(uint32_t chan, int which, u64& seen, std::vector<Report>& out) {
   out.clear();
   mutexLock(&g_ringLock);
   SensorRing& r = g_rings[chan][which];
@@ -297,6 +300,7 @@ struct Channel {
   uint32_t assignment = 0;
   HidSixAxisSensorHandle remote{}, nunchuk{};
   bool hasRemote = false, hasNunchuk = false, remoteIsLeft = false;
+  int remoteSide = 0;  // explicit pairing, 1 left or 2 right. A system pair uses left_remote.
   bool claimed = false;  // one Joy-Con grip: a controller pressed a button for this channel
   HidNpadIdType npad = HidNpadIdType_No1;
   u64 stickPressStart = 0;
@@ -306,38 +310,56 @@ struct Channel {
   u64 punchTick = 0;
   u64 lastSampling = 0;
   float posX = 0, posY = 0;
-  Vec up{0, 0, 1};  // which way is up, in the Joy-Con's frame
-  bool upReady = false;
-  StillBias still;
+  fusion::Tracker tracker;
+  fusion::Pointer pointer;
+  heading::Pose pose;
+  input::Partner<Vec, 64> partner;
   u64 seenNunchuk = 0;
-  std::vector<HidSixAxisSensorState> reports, nunchukReports;
-  std::array<Sample, kMaxSamples> samples{};
+  std::vector<Report> reports, nunchukReports;
+  // Every sample made from a report, until each reader took it. One batch a frame, as before, was lost whenever
+  // something asked for the controller's type 10 ms ahead of the read: the read then got the two samples since.
+  std::array<Sample, 64> made{};
+  u64 madeCount = 0;
+  bool paused = false;  // a menu or a controller change has the input: the game sees a still hand
+  std::array<Sample, kMaxSamples> samples{};  // what the last KPADRead was given, newest first
   uint32_t count = 0;
   u64 lastStep = 0;
   uint32_t batch = 0;
   uint32_t hold = 0;
   float stickX = 0, stickY = 0;
-  Vec prevAcc{0, -1, 0}, prevNunchuk{0, -1, 0};
-  Sample last;  // newest sample handed out, repeated while no sensor report comes
-  float headingFix = 0, lastHeading = 0;  // CentreHeading, radians
+  Vec prevNunchuk{0, -1, 0};
+  kpad::Motion motion;  // as of the last sample made
+  Sample last;  // newest sample made, repeated while no sensor report comes
+  float lastHeading = 0, turnedBy = 0;  // radians since the last log line
+  bool recentre = false, recentrePointer = false;
   Vec angle;  // integrated rate in turns, for KPADStatus when the solver is not there
-  uint8_t mplsMode = 0;  // what the game last asked for; a change resets the bias learning
+  uint8_t mplsMode = 0;  // gyro bias belongs to the sensor and survives mode changes
   uint32_t solved = 0, solveFailed = 0;
+  // For the log line: reads, those that had to repeat a sample, samples given; time from the reports to the samples.
+  uint32_t reads = 0, repeats = 0, given = 0, works = 0;
+  u64 workTicks = 0, worstTicks = 0;
 };
 std::array<Channel, kChannels> g_channels;
 
-struct Reader { uint32_t buffer = 0, batch = 0, prevHold = 0; };
-std::array<Reader, 8> g_readers;
+struct Reader {
+  uint32_t buffer = 0, chan = 0;
+  u64 seen = 0, when = 0;  // samples of the channel it took or passed over; its last read
+  uint32_t prevHold = 0;
+};
+std::array<Reader, 16> g_readers;
 
-Reader& ReaderFor(uint32_t buffer) {
-  for (Reader& r : g_readers)
-    if (r.buffer == buffer) return r;
-  for (Reader& r : g_readers)
-    if (r.buffer == 0) {
-      r.buffer = buffer;
-      return r;
-    }
-  return g_readers[0];
+Reader& ReaderFor(uint32_t chan, uint32_t buffer) {
+  Reader* oldest = &g_readers[0];
+  for (Reader& r : g_readers) {
+    if (r.buffer == buffer && r.chan == chan) return r;
+    if (r.when < oldest->when) oldest = &r;
+  }
+  *oldest = {};
+  oldest->buffer = buffer;
+  oldest->chan = chan;
+  const u64 made = g_channels[chan].madeCount;
+  oldest->seen = made - std::min<u64>(made, 4);  // a new reader starts with a frame's worth
+  return *oldest;
 }
 
 HidNpadIdType NpadOf(uint32_t chan) { return static_cast<HidNpadIdType>(HidNpadIdType_No1 + chan); }
@@ -394,7 +416,8 @@ void AttachSensors(Channel& c, uint32_t chan, u32 style, u32 sides) {
     if (R_SUCCEEDED(hidGetSixAxisSensorHandles(h, 2, c.npad, HidNpadStyleTag_NpadJoyDual))) {
       // One Joy-Con alone also reports this style while its npad is in dual assignment.
       const bool left = sides & HidNpadAttribute_IsLeftConnected, right = sides & HidNpadAttribute_IsRightConnected;
-      c.remoteIsLeft = left && (!right || g_settings.leftIsRemote);
+      const bool preferLeft = g_grip == Grip::Single && c.remoteSide ? c.remoteSide == 1 : g_settings.leftIsRemote;
+      c.remoteIsLeft = left && (!right || preferLeft);
       c.remote = h[c.remoteIsLeft ? 0 : 1];
       c.hasRemote = true;
       if (left && right) {
@@ -414,8 +437,24 @@ void AttachSensors(Channel& c, uint32_t chan, u32 style, u32 sides) {
   const Result startNunchuk = c.hasNunchuk ? hidStartSixAxisSensor(c.nunchuk) : 0;
   WatchSensors(chan, c.hasRemote, c.remote, c.hasNunchuk, c.nunchuk);
   c.seenNunchuk = 0;
-  c.still = {};
-  c.upReady = false;
+  // No stale grip, punch, filtered acceleration or cursor from the
+  // previous assignment may be delivered to this player's next read.
+  c.posX = c.posY = 0;
+  c.tracker = {};
+  c.pointer = {};
+  c.recentrePointer = false;
+  c.prevNunchuk = {0, -1, 0};
+  c.motion = {};
+  c.last = {};
+  c.samples[0] = {};
+  c.count = 0;
+  c.madeCount = 0;
+  for (Reader& reader : g_readers)
+    if (reader.chan == chan) reader.seen = reader.when = 0;  // a button held all along is no new press
+  c.partner = {};
+  c.pose = {};
+  c.recentre = false;
+  c.angle = {};
   std::fprintf(stderr, "[wiimote] chan %u style 0x%x sides 0x%x grip %d remote=%d left=%d nunchuk=%d start=0x%x/0x%x\n", chan,
                style, sides, static_cast<int>(g_grip.load()), c.hasRemote, c.remoteIsLeft, c.hasNunchuk, startRemote,
                startNunchuk);
@@ -460,13 +499,8 @@ void JoinLoneJoyCons() {
   }
 }
 
-void ResetAssignmentAtExit() {
-  static bool registered = false;
-  if (!registered) {
-    registered = true;
-    std::atexit(ResetAssignment);  // single assignment outlives the process
-  }
-}
+std::atomic<bool> g_resetAssignment{false};
+void ResetAssignmentAtExit() { g_resetAssignment = true; }  // single assignment outlives the process
 
 HidNpadIdType g_splitDest[kChannels];  // where SplitJoyCons sent the other half of each npad, or itself
 HidNpadJoyDeviceType g_splitKept[kChannels];
@@ -527,12 +561,13 @@ Channel* ChannelOf(const Slot& s) {
   return nullptr;
 }
 
-bool ClaimChannel(Slot& s) {
+bool ClaimChannel(Slot& s, int remoteSide = 0) {
   for (uint32_t chan = 0; chan < kChannels; ++chan) {
     Channel& c = g_channels[chan];
     if (c.claimed) continue;
     c.claimed = true;
     c.npad = s.npad;
+    c.remoteSide = remoteSide;
     c.padReady = false;
     s.taken = true;
     s.railStart = 0;
@@ -561,6 +596,7 @@ bool JoinAsHalf(Slot& s) {
       std::fprintf(stderr, "[wiimote] npad %d joins npad %d (player %u): rc=0x%x\n", static_cast<int>(s.npad),
                    static_cast<int>(mate.npad), player, rc);
       if (R_FAILED(rc)) return false;
+      c.remoteSide = 3 - side;  // The controller that joined first is the remote.
       if (Channel* old = ChannelOf(s)) old->claimed = false;
       s.taken = false;
       s.railStart = mate.railStart = 0;
@@ -991,7 +1027,6 @@ void ApplyGpuProfile(const char* why) {
       return;
     }
     g_apmReady = true;
-    std::atexit(RestoreGpuProfile);
   }
   const int mhz = g_settings.gpuHandheld;
   if (mhz != 307 && mhz != 384 && mhz != 460) return;  // the game's default: perf_switch.cpp's own profile
@@ -1066,7 +1101,6 @@ void WatchClocks(u64 now) {
       return;
     }
     g_cpuSessionOk = true;
-    std::atexit(RestoreCpu);
   }
   u32 hz = 0;
   if (R_FAILED(clkrstGetClockRate(&g_cpuSession, &hz))) return;
@@ -1237,7 +1271,9 @@ void RestoreKeptEntries() {
   for (int i = 0; i < g_keptCount; ++i) {
     const KeptEntry& k = g_kept[i];
     map[i] = -1;
-    HidNpadIdType npad = k.npad;
+    // On a merge, both halves move to the remote's npad. SplitJoyCons
+    // then keeps one there and returns the destination of the other.
+    HidNpadIdType npad = k.role >= 0 ? g_kept[k.role].npad : k.npad;
     const int ch = static_cast<int>(npad) - static_cast<int>(HidNpadIdType_No1);
     const bool paired = k.role >= 0 || [&] {
       for (int j = 0; j < g_keptCount; ++j)
@@ -1259,8 +1295,12 @@ void RestoreKeptEntries() {
     e.kind = k.kind;
     e.body = k.body;
     e.buttons = k.buttons;
-    e.role = k.role >= 0 && k.role < i && map[k.role] >= 0 ? map[k.role] : kPlayer;
     map[i] = g_menuCount++;
+  }
+  // The Nunchuk can precede the remote in the list.
+  for (int i = 0; i < g_keptCount; ++i) {
+    const int player = g_kept[i].role;
+    if (map[i] >= 0) g_menu[map[i]].role = player >= 0 && map[player] >= 0 ? map[player] : kPlayer;
   }
   std::fprintf(stderr, "[wiimote] menu: %d of %d controllers kept from last time\n", g_menuCount, g_keptCount);
 }
@@ -1319,7 +1359,7 @@ void ApplyPlayerMenu() {
   }
   for (Channel& c : g_channels) c.claimed = false;
   for (int i = 0; i < g_menuCount; ++i)
-    if (g_menu[i].role == kPlayer) ClaimChannel(*g_menu[i].slot);
+    if (g_menu[i].role == kPlayer) ClaimChannel(*g_menu[i].slot, g_menu[i].side);
   Settle();
   ++g_assignment;
   g_menuOpen = false;
@@ -1523,45 +1563,11 @@ uint32_t MapButtons(const Channel& c, u64 held) {
   return out;
 }
 
-// The pointer turns with the room, not with the Joy-Con: left is left however the hand is rolled. `up` follows
-// the gyro and is pulled to gravity whenever the hand is calm. With the tip near vertical there is no such left
-// and right, and the Joy-Con's own axes are used.
-void AimPointer(Channel& c, const HidVector& rate, const HidVector& acc, int flip, float dt) {
-  Vec& up = c.up;
-  const float k = dt * 6.2831853f, g = std::sqrt(acc.x * acc.x + acc.y * acc.y + acc.z * acc.z);
-  up = {up.x + (up.y * rate.z - up.z * rate.y) * k, up.y + (up.z * rate.x - up.x * rate.z) * k,
-        up.z + (up.x * rate.y - up.y * rate.x) * k};
-  if (g > 0.3f) {
-    const float pull = c.upReady ? std::max(0.0f, 1.0f - std::fabs(g - 1.0f) * 5.0f) * 0.02f : 1.0f;
-    up = {up.x + (-acc.x / g - up.x) * pull, up.y + (-acc.y / g - up.y) * pull, up.z + (-acc.z / g - up.z) * pull};
-    c.upReady = true;
-  }
-  const float length = std::max(Len(up), 0.01f);
-  up = {up.x / length, up.y / length, up.z / length};
-  const float flat = std::sqrt(up.x * up.x + up.z * up.z), room = std::clamp((flat - 0.35f) * 4.0f, 0.0f, 1.0f);
-  const float yawRoom = rate.x * up.x + rate.y * up.y + rate.z * up.z;
-  const float pitchRoom = (rate.x * up.z - rate.z * up.x) / std::max(flat, 0.01f);
-  float yawLeft = rate.z + (yawRoom - rate.z) * room, pitchUp = rate.x + (pitchRoom - rate.x) * room;
-  if (flip & 1) pitchUp = -pitchUp;
-  if (flip & 2) yawLeft = -yawLeft;
-  c.posX -= yawLeft * 360.0f * dt / g_settings.pointerYaw;
-  c.posY -= pitchUp * 360.0f * dt / g_settings.pointerPitch;
-  // A swing leaves the screen and comes back to where it was. Stopping the pointer at the edge, as before,
-  // moved its centre every time. If the hand stays outside, the edge comes to it within a second.
-  c.posX = std::clamp(c.posX, -5.0f, 5.0f);
-  c.posY = std::clamp(c.posY, -5.0f, 5.0f);
-  if (std::fabs(rate.x) + std::fabs(rate.y) + std::fabs(rate.z) < 0.12f) {
-    const auto ease = [dt](float& p) {
-      const float edge = std::clamp(p, -1.05f, 1.05f);
-      p += (edge - p) * std::min(dt * 1.5f, 1.0f);
-    };
-    ease(c.posX);
-    ease(c.posY);
-  }
+void PushSample(Channel& c, const Sample& s) {
+  c.made[c.madeCount++ % c.made.size()] = s;
+  c.last = s;
 }
 
-// One batch per game frame, so every reader of a frame gets the same samples. Timed on the system
-// clock: this runtime's GX frame counter does not advance on Switch.
 // Autopilot: sdmc:/switch/wiisportsresort/wsports_script.txt plays a Wii Remote with a Nunchuk on channel 0.
 // Each line is "seconds x y buttons", buttons in hex, held until the next line; bit 16 is a punch.
 // The clock stops while the game loads, so a script timed anywhere works on a slower machine, and the
@@ -1578,6 +1584,8 @@ struct MotionFrame { Vec acc, nunchuk; };
 std::vector<MotionFrame> g_motion;
 size_t g_motionCursor = 0;
 std::FILE* g_motionOut = nullptr;
+
+void FilterSample(Channel& c, uint32_t chan, Sample& s);
 
 void LoadScript() {
   std::FILE* f = std::fopen("sdmc:/switch/wiisportsresort/wsports_script.txt", "r");
@@ -1627,9 +1635,9 @@ void StepScript(Channel& c, u64 now) {
   const bool punching = step.buttons & 0x10000;
   if (!punching) g_punchStart = 0;
   else if (g_punchStart == 0) g_punchStart = now;
-  c.count = 4;
-  for (uint32_t i = 0; i < c.count; ++i) {
-    Sample& s = c.samples[i];
+  std::array<Sample, 4> batch{};
+  for (uint32_t i = 0; i < batch.size(); ++i) {
+    Sample& s = batch[i];
     s.posX = c.posX;
     s.posY = c.posY;
     s.acc = {0, -1, 0};
@@ -1646,10 +1654,15 @@ void StepScript(Channel& c, u64 now) {
     s.acc.z = thrust;
     s.nunchukAcc.z = -thrust;
   }
+  for (size_t i = batch.size(); i-- > 0;) {
+    FilterSample(c, 0, batch[i]);
+    PushSample(c, batch[i]);
+  }
 }
 
 // ------------------------------------------------------------------------------------------ MotionPlus
 void WriteFloat(uint32_t a, float v);
+float ReadFloat(uint32_t a);
 void WriteVec(uint32_t a, Vec v);
 
 uint8_t RequestedMplsMode(uint32_t chan) {
@@ -1672,7 +1685,7 @@ RawAxis EncodeRate(float radPerSec) {
   return {static_cast<uint16_t>(std::clamp(std::lround(8192.0f + degrees * scale), 0l, 16383l)), slow};
 }
 
-uint16_t RawAcc(float g) { return static_cast<uint16_t>(std::clamp(512.0f + g * 100.0f, 0.0f, 1023.0f)); }
+uint16_t RawAcc(float g) { return static_cast<uint16_t>(std::clamp(std::lround(512.0f + g * 100.0f), 0l, 1023l)); }
 
 // One KPADUnifiedWpadStatus. The game reads err, dev and format from it; KPAD's solver reads the
 // MotionPlus counts. Accelerometer and pointer follow ResortCompiled.
@@ -1709,11 +1722,12 @@ void WriteRaw(uint32_t a, const Sample& s, uint32_t hold, bool mpls, bool nunchu
   Memory::Write8(a + kRawFmt, mpls ? kFmtMpls : (nunchuk ? kFmtFreestyleAccDpd : kFmtCoreAccDpd));
 }
 
-// Runs Resort's own MotionPlus solver on one sample, as KPADReadEx does on the console: it turns the
-// rates into the angles and direction vectors the sports read, with the game's calibration and its
-// direction-revise settings. The sample is handed in through the solver's raw-sample ring, which
-// points at a scratch copy below the guest stack for the length of the call.
-bool ProcessMotionPlus(uint32_t chan, Sample& s, uint32_t hold, bool nunchuk) {
+// Run the game's KPAD routine once per HID report to retain its mode,
+// calibration callbacks, resets and integrated angle conventions. The native
+// tracker owns rate and direction. The pointer is never a second sensor.
+constexpr uint32_t kMplsRate = 0x08, kMplsDirState = 0x20, kMplsLearnZero = 0xC6, kMplsLearnRadius = 0xD4, kMplsZero = 0x178;
+
+bool ProcessMotionPlus(uint32_t chan, Channel& c, Sample& s, uint32_t hold, bool nunchuk, bool recentre) {
   if (TryGetCpuContext() == nullptr) return false;  // only from guest code, which has its registers live
   GuestInterruptCallbackContext call;
   CpuContext* ctx = call.get();
@@ -1721,113 +1735,183 @@ bool ProcessMotionPlus(uint32_t chan, Sample& s, uint32_t hold, bool nunchuk) {
   if (!Memory::TryRead32(ctx->gpr[13] + kMplsWorkPtr, base) || base == 0) return false;
   const uint32_t work = base + chan * kMplsWorkSize;
   if (!Memory::Contains(work, kMplsWorkSize) || !Memory::Contains(ctx->gpr[1] - 0x800, 0x800)) return false;
-  const uint32_t scratch = ctx->gpr[1] - 0x400;  // raw sample +0, KPADStatus +0x50, result +0x140
+  const uint32_t stack = ctx->gpr[1], scratch = stack - 0x400;  // raw sample +0, KPADStatus +0x50, result +0x140
   const uint32_t status = scratch + 0x50, out = scratch + 0x140;
-  ctx->gpr[1] -= 0x500;
-  WriteRaw(scratch, s, hold, true, nunchuk);
-  Zero(status, kStatusSize);
-  WriteVec(status + kAcc, s.acc);
-  Memory::Write8(status + kDpdValid, 0);  // the gyro pointer is no optical fix: no direction revise from it
   uint32_t saved[3];
   for (int i = 0; i < 3; ++i) saved[i] = Memory::Read32(work + kMplsRingA + i * 4);
+  const uint8_t learn = Memory::Read8(work + kMplsLearnZero);
+  const uint32_t radius = Memory::Read32(work + kMplsLearnRadius);
+  Memory::Write8(work + kMplsLearnZero, 0);
+  Memory::Write32(work + kMplsLearnRadius, 0);
+  std::array<float, 9> current;
+  for (int i = 0; i < 9; ++i) current[i] = ReadFloat(work + kMplsDirState + i * 4);
+  c.pose.ObserveReset(current, c.pointer.chosen ? &c.pointer.heading : nullptr);
+
+  // Match the tracker's midpoint integral. Fold very fast rates into the
+  // solver's range and compensate time. No Euler substeps are necessary
+  // because we publish the quaternion's orthogonal basis directly.
+  Sample part = s;
+  part.gyro = ToWiiGyro((c.tracker.last + c.tracker.rate) * 0.5f);
+  const float most = std::max({std::fabs(part.gyro.x), std::fabs(part.gyro.y), std::fabs(part.gyro.z)});
+  const float fold = most > 26.0f ? 2.0f : 1.0f;
+  part.gyro = {part.gyro.x / fold, part.gyro.y / fold, part.gyro.z / fold};
+  // Keep the virtual IR ray out of both input structures to the solver.
+  part.posX = part.posY = 5;
+  WriteRaw(scratch, part, hold, true, nunchuk);
+  Zero(status, kStatusSize);
+  WriteVec(status + kAcc, s.gravity);
   Memory::Write32(work + kMplsRingA, scratch);
   Memory::Write32(work + kMplsRingB, scratch);
   Memory::Write32(work + kMplsRingCount, 0);
-  // solver(chan, out, 2, 1, status) with the sample time in f1: one new sample, at ring index 0.
+  for (uint32_t i = 0; i < 3; ++i) Memory::Write32(work + kMplsZero + i * 4, 0);
+  ctx->gpr[1] = stack - 0x500;
   ctx->gpr[3] = chan;
   ctx->gpr[4] = out;
   ctx->gpr[5] = 2;
   ctx->gpr[6] = 1;
   ctx->gpr[7] = status;
-  ctx->fpr[1].d = s.dt;
+  ctx->fpr[1].d = s.dt * fold;
   func_800D02B0(ctx);
   for (int i = 0; i < 3; ++i) Memory::Write32(work + kMplsRingA + i * 4, saved[i]);
-  for (uint32_t i = 0; i < kMplsWords; ++i) s.mpls[i] = Memory::Read32(out + i * 4);
+  Memory::Write8(work + kMplsLearnZero, learn);
+  Memory::Write32(work + kMplsLearnRadius, radius);
+  const float before = c.pose.offset;
+  const float* tv = c.pointer.placed ? &c.pointer.heading : nullptr;  // where its centre is, not where it points
+  const auto& d = c.pose.Update(c.tracker.Attitude(), recentre, !c.pose.active && g_settings.autoCentre, tv);
+  c.turnedBy += heading::Wrap(c.pose.offset - before);
+  heading::Whole(d.data(), c.lastHeading);
+  WriteVec(work + kMplsRate, KpadRate(s.gyro));
+  std::memcpy(s.mpls + 6, d.data(), sizeof(float) * 9);
+  for (uint32_t i = 0; i < 9; ++i) Memory::Write32(work + kMplsDirState + i * 4, s.mpls[6 + i]);
+  for (uint32_t i = 0; i < 3; ++i) {
+    s.mpls[i] = Memory::Read32(work + kMplsRate + i * 4);
+    s.mpls[3 + i] = Memory::Read32(out + (3 + i) * 4);
+  }
   s.mplsValid = true;
   return true;
 }
 
-// The game's recentre: KPADResetMpls-like, also run by the game itself when a sport starts.
-void ResetMotionPlus(uint32_t chan) {
-  if (TryGetCpuContext() == nullptr) return;
-  GuestInterruptCallbackContext call;
-  call.get()->gpr[3] = chan;
-  func_800CE780(call.get());
+// KPAD's acceleration filter. KPADSetAccParam still runs as the game's own code and leaves its values here.
+void FilterSample(Channel& c, uint32_t chan, Sample& s) {
+  const uint32_t state = kKpadStateBase + chan * kKpadStateStride;
+  float radius = ReadFloat(state + 0x108), sensitivity = ReadFloat(state + 0x10C);
+  if (!(sensitivity > 0.0f && sensitivity <= 1.0f && radius >= 0.0f)) radius = 0.0f, sensitivity = 1.0f;
+  kpad::Step(c.motion, {s.acc.x, s.acc.y, s.acc.z}, {s.nunchukAcc.x, s.nunchukAcc.y, s.nunchukAcc.z}, radius, sensitivity);
+  s.motion = c.motion;
 }
 
-// Left and right of the MotionPlus. Gravity keeps up and down right, but nothing here tells where the TV is: the
-// Wii re-read that from the sensor bar whenever the remote pointed at it, and without it a small error per swing
-// adds up until the racket or the sword points the wrong way. A player faces the TV, so over time the middle of
-// what the hand does is the TV. The heading is pulled there: hardly at all near the middle, faster the further
-// off, and never while A, B or Z is held (a drawn bow, a guard, a throw) or the hand swings.
-enum class Scene : int { Other = 0, Swing = 1 };
-std::atomic<Scene> g_scene{Scene::Other};
-
-void CentreHeading(Channel& c, Sample& s) {
-  float d[9];
-  std::memcpy(d, &s.mpls[6], sizeof(d));  // the remote's x, y and z axes in the room
-  const float sn = d[6] - d[2], cs = d[0] + d[8];
-  if (sn * sn + cs * cs < 0.1f) return;  // upside down: no heading
-  const auto wrap = [](float a) { return std::remainder(a, kTau); };
-  const float heading = std::atan2(sn, cs), turned = Len(s.gyro) * s.dt;
-  // The game re-centred by itself (a sport starts): what was corrected until now is void.
-  if (std::fabs(wrap(heading - c.lastHeading)) > turned * 3.0f + 0.5f) c.headingFix = 0;
-  c.lastHeading = heading;
-  if (!g_settings.autoCentre || g_scene.load(std::memory_order_relaxed) != Scene::Swing) return;
-  if (!(c.hold & (kBtnA | kBtnB | kBtnZ)) && Len(s.gyro) < 2.0f) {
-    const float off = wrap(heading + c.headingFix), far = std::fabs(off);
-    const float seconds = far < 0.35f ? 40.0f : far < 1.4f ? 15.0f : 3.0f;
-    c.headingFix = wrap(c.headingFix - off * s.dt / seconds);
-  }
-  const float co = std::cos(c.headingFix), si = std::sin(c.headingFix);
-  for (int i = 0; i < 9; i += 3) {
-    const float x = d[i], z = d[i + 2];
-    d[i] = co * x + si * z;
-    d[i + 2] = co * z - si * x;
-  }
-  std::memcpy(&s.mpls[6], d, sizeof(d));
-}
-
-void HoldLastSample(Channel& c) {
-  Sample& s = c.samples[0];
-  s = c.last;  // the solver's last angles and directions: no new report means no new rotation
+// For a read without a new report, and while a menu has the controller: then it stays as the game last saw it.
+Sample HeldSample(Channel& c, uint32_t chan) {
+  Sample s = c.paused ? c.samples[0] : c.last;  // the solver's last angles and directions
   s.gyro = {};
   for (int i = 0; i < 3; ++i) s.mpls[i] = 0;  // and no rate, or a sport that integrates it keeps turning
-  s.acc = c.prevAcc;
-  s.nunchukAcc = c.prevNunchuk;
-  s.posX = c.posX;
-  s.posY = c.posY;
-  c.count = 1;
+  // A second reader or a late radio packet must not run either fist
+  // through the filter twice, nor repeat the last impact's speed.
+  s.motion.accSpeed = s.motion.nunchukSpeed = 0;
+  return s;
 }
 
-void Step(uint32_t chan) {
-  Channel& c = g_channels[chan];
-  const u64 now = armGetSystemTick();
-  if (c.lastStep != 0 && armTicksToNs(now - c.lastStep) < 10'000'000) return;
-  c.lastStep = now;
-  ++c.batch;
-  c.count = 0;
-
-  if (chan == 0) WatchAutoMenu(now);
-  if (chan == 0) WatchClocks(now);
-  if (g_menuOpen) {  // the player menu has every controller's input
-    MenuStep();
-    c.hold = 0;
-    HoldLastSample(c);
-    return;
+// Every report since the last call becomes a sample at once, whoever asked.
+void TakeMotion(uint32_t chan, Channel& c, uint8_t mode) {
+  const u64 start = armGetSystemTick();
+  const size_t got = c.hasRemote ? TakeReports(chan, 0, c.lastSampling, c.reports) : 0;
+  const size_t gotNunchuk = c.hasNunchuk ? TakeReports(chan, 1, c.seenNunchuk, c.nunchukReports) : 0;
+  const std::vector<Report>&states = c.reports, &nunchuk = c.nunchukReports;
+  const bool shown = NunchukShown(c);
+  const bool anyGrip = c.style & (HidNpadStyleTag_NpadHandheld | HidNpadStyleTag_NpadFullKey);
+  constexpr float kRadians = kTau / 360.0f;
+  for (size_t i = gotNunchuk; i-- > 0;)
+    c.partner.Add(ToKpad(RightJoyConFrame(nunchuk[i].state.acceleration, !c.remoteIsLeft)));
+  float covered = 0;
+  // Newest first in the lists; worked through oldest to newest, each with its own time.
+  for (size_t i = got; i-- > 0;) {
+    const float dt = states[i].dt;
+    covered += dt;
+    const HidVector turn = RightJoyConFrame(states[i].state.angular_velocity, c.remoteIsLeft);
+    const HidVector acc = RightJoyConFrame(states[i].state.acceleration, c.remoteIsLeft);
+    c.tracker.Update({turn.x * kTau * g_settings.gyroSign[0], turn.y * kTau * g_settings.gyroSign[1],
+                      turn.z * kTau * g_settings.gyroSign[2]}, {acc.x, acc.y, acc.z}, dt);
+    const fusion::Quat attitude = c.tracker.Attitude();
+    if (!c.pointer.placed && c.tracker.seconds > 0.3f) c.pointer.Centre(attitude, false, anyGrip);
+    if (i == 0 && c.recentrePointer && c.tracker.seconds > 0.1f) {
+      c.recentrePointer = false;
+      c.pointer.Centre(attitude, true, anyGrip);
+    }
+    if (c.pointer.placed) {
+      c.pointer.Update(c.tracker, dt, std::max(g_settings.pointerYaw, 1.0f) * kRadians,
+                       std::max(g_settings.pointerPitch, 1.0f) * kRadians, g_settings.pointerAhead);
+      c.posX = c.pointer.aheadX;
+      c.posY = c.pointer.aheadY;
+    }
+    Sample s;
+    s.acc = ToKpad(acc);
+    const fusion::V3 up = c.tracker.Up();
+    s.gravity = ToKpad({-up.x, -up.y, -up.z});
+    if (c.hasNunchuk) c.partner.Next(c.prevNunchuk);
+    s.nunchukAcc = c.prevNunchuk;
+    RecordSample(s);
+    s.posX = c.posX;
+    s.posY = c.posY;
+    s.dt = dt;
+    s.gyro = ToWiiGyro(c.tracker.rate);
+    if (mode != 0) {
+      const bool centre = i == 0 && c.recentre;
+      if (ProcessMotionPlus(chan, c, s, c.hold, shown, centre)) {
+        ++c.solved;
+        if (centre) c.recentre = false;
+      } else {
+        ++c.solveFailed;
+        // During activation there may not be a KPAD work area yet. Keep the
+        // same axes and per-sample orientation as the normal path.
+        heading::Pose pose = c.pose;
+        const float* tv = c.pointer.placed ? &c.pointer.heading : nullptr;
+        const auto& d = pose.Update(attitude, c.recentre, !pose.active && g_settings.autoCentre, tv);
+        std::memcpy(s.mpls + 6, d.data(), 9 * sizeof(float));
+        const Vec rate = KpadRate(s.gyro);
+        c.angle = {c.angle.x + rate.x * dt, c.angle.y + rate.y * dt, c.angle.z + rate.z * dt};
+        std::memcpy(s.mpls, &rate, sizeof(rate));
+        std::memcpy(s.mpls + 3, &c.angle, sizeof(c.angle));
+        s.mplsValid = true;
+      }
+    }
+    FilterSample(c, chan, s);
+    PushSample(c, s);
   }
-  if (g_selectorOpen) {  // input belongs to the applet; the controller stays attached for the game
+  if (got == 0) return;
+  c.partner.Settle(covered);
+  const u64 took = armGetSystemTick() - start;
+  c.workTicks += took;
+  c.worstTicks = std::max(c.worstTicks, took);
+  ++c.works;
+}
+
+// Looks after the controllers at most every 10 ms, whoever asks; a KPADRead always gets the newest reports and buttons.
+void Step(uint32_t chan, bool read) {
+  Channel& c = g_channels[chan];
+  if (g_stopping) return;
+  const u64 now = armGetSystemTick();
+  const bool due = c.lastStep == 0 || armTicksToNs(now - c.lastStep) >= 10'000'000;
+  if (!due && !read) return;
+  if (due) {
+    c.lastStep = now;
+    ++c.batch;
+    if (chan == 0) WatchAutoMenu(now);
+    if (chan == 0) WatchClocks(now);
+  }
+  c.paused = g_menuOpen || g_selectorOpen;
+  if (c.paused) {  // the player menu has every controller's input; the applet too, but it stays attached for the game
+    if (due && g_menuOpen) MenuStep();
     c.hold = 0;
-    HoldLastSample(c);
+    if (g_scriptLength == 0 && c.hasRemote) TakeMotion(chan, c, RequestedMplsMode(chan));  // the hand moves on
     return;
   }
   if (g_scriptLength != 0) {
-    if (chan == 0) StepScript(c, now);
+    if (chan == 0 && due) StepScript(c, now);
     return;
   }
   if (c.assignment != g_assignment) c.padReady = false;
   const bool single = g_grip == Grip::Single;
-  if (single && chan == 0) ClaimControllers();
+  if (single && chan == 0 && due) ClaimControllers();
   if (single && !c.claimed) {
     if (c.style != 0) AttachSensors(c, chan, 0, 0);
     return;
@@ -1843,7 +1927,7 @@ void Step(uint32_t chan) {
   const u32 sides = padGetAttributes(&c.pad) & (HidNpadAttribute_IsLeftConnected | HidNpadAttribute_IsRightConnected);
   if (single && !style && c.style != 0 && now < g_settleUntil) {  // joining or splitting: no "disconnected" in the game
     c.hold = 0;
-    HoldLastSample(c);
+    c.paused = true;
     return;
   }
   if (style != c.style || sides != c.sides || c.assignment != g_assignment) AttachSensors(c, chan, style, sides);
@@ -1855,16 +1939,19 @@ void Step(uint32_t chan) {
   const uint8_t mode = RequestedMplsMode(chan);
   if (mode != c.mplsMode) {
     std::fprintf(stderr, "[mpls] chan %u: mode %u -> %u\n", chan, c.mplsMode, mode);
+    if (mode == 0 || c.mplsMode == 0) {  // from one way of measuring to another the TV stays where it is
+      c.pose = {};
+      c.recentre = false;
+    }
     c.mplsMode = mode;
     c.angle = {};
   }
   if (padGetButtonsDown(&c.pad) & (HidNpadButton_StickL | HidNpadButton_StickR)) {  // recentre
-    c.posX = c.posY = 0;
+    c.recentrePointer = true;  // with the next sample, as the heading
     c.angle = {};
     if (mode != 0) {
-      ResetMotionPlus(chan);
-      c.headingFix = c.lastHeading = 0;
-      std::fprintf(stderr, "[mpls] chan %u: recentred\n", chan);
+      c.recentre = true;  // with the next sample
+      std::fprintf(stderr, "[mpls] chan %u: recentred at heading %.0f\n", chan, c.lastHeading * 57.3f);
     }
   }
   // A pair: the Nunchuk half's stick. One Joy-Con: its own, for the emulated Nunchuk.
@@ -1873,50 +1960,15 @@ void Step(uint32_t chan) {
   c.stickX = stick.x / 32767.0f;
   c.stickY = stick.y / 32767.0f;
 
-  const size_t got = c.hasRemote ? TakeReports(chan, 0, c.lastSampling, c.reports) : 0;
-  size_t gotNunchuk = c.hasNunchuk ? TakeReports(chan, 1, c.seenNunchuk, c.nunchukReports) : 0;
-  const std::vector<HidSixAxisSensorState>&states = c.reports, &nunchuk = c.nunchukReports;
-
-  // Sensor reports arrive newest first. Aim oldest to newest, then store them newest first.
-  const size_t fresh = got;
-  for (size_t i = fresh; i-- > 0;) {
-    const float dt = std::clamp(states[i].delta_time / 1e9f, 0.001f, 0.03f);
-    const HidVector rate = c.still.Correct(RightJoyConFrame(states[i].angular_velocity, c.remoteIsLeft), dt);
-    AimPointer(c, rate, RightJoyConFrame(states[i].acceleration, c.remoteIsLeft), 0, dt);
-    Sample older;  // past the 16 the game can take: its turn still counts
-    Sample& s = i < kMaxSamples ? c.samples[i] : older;
-    s.acc = ToKpad(RightJoyConFrame(states[i].acceleration, c.remoteIsLeft));
-    // The Nunchuk (the pair's other Joy-Con) keeps its raw frame: boxing plays right with it, and
-    // nothing has measured its tilt yet.
-    s.nunchukAcc = gotNunchuk ? ToKpad(nunchuk[std::min(i, gotNunchuk - 1)].acceleration) : c.prevNunchuk;
-    RecordSample(s);
-    s.posX = c.posX;
-    s.posY = c.posY;
-    // MotionPlus: every report, oldest first, each with its own time, so a fast swing keeps all of
-    // its samples (the Dolphin ports read only the newest one a frame).
-    s.dt = dt;
-    s.gyro = ToWiiGyro(rate);
-    s.mplsValid = false;
-    if (mode != 0) {
-      if (ProcessMotionPlus(chan, s, c.hold, NunchukShown(c))) {
-        ++c.solved;
-        CentreHeading(c, s);
-      } else {
-        ++c.solveFailed;
-      }
-    }
-    c.angle = {c.angle.x + s.gyro.x * dt / kTau, c.angle.y + s.gyro.y * dt / kTau, c.angle.z + s.gyro.z * dt / kTau};
-  }
-  c.count = static_cast<uint32_t>(std::min<size_t>(fresh, kMaxSamples));
+  TakeMotion(chan, c, mode);
+  if (!due) return;
+  const Sample& s = c.last;
   if (chan == 0 && (c.batch % 120) == 1) {
-    std::fprintf(stderr, "[wiimote] batch %u held 0x%llx hold 0x%x got %zu fresh %zu pos %.2f %.2f rate %.3f %.3f acc %.2f %.2f %.2f\n",
-                 c.batch, static_cast<unsigned long long>(held), c.hold, got, fresh, c.posX, c.posY,
-                 got ? states[0].angular_velocity.x : 0.0f, got ? states[0].angular_velocity.z : 0.0f,
-                 got ? states[0].acceleration.x : 0.0f, got ? states[0].acceleration.y : 0.0f,
-                 got ? states[0].acceleration.z : 0.0f);
+    std::fprintf(stderr, "[wiimote] batch %u held 0x%llx hold 0x%x samples %llu pos %.2f %.2f acc %.2f %.2f %.2f\n", c.batch,
+                 static_cast<unsigned long long>(held), c.hold, static_cast<unsigned long long>(c.madeCount), c.posX, c.posY,
+                 s.acc.x, s.acc.y, s.acc.z);
   }
-  if ((mode != 0 || g_settings.mplsLog) && (c.batch % (g_settings.mplsLog ? 60 : 600)) == 1 && fresh) {
-    const Sample& s = c.samples[0];
+  if ((mode != 0 || g_settings.mplsLog) && (c.batch % (g_settings.mplsLog ? 60 : 600)) == 1 && c.works) {
     float rate[3]{};
     for (int i = 0; i < 3; ++i) std::memcpy(&rate[i], &s.mpls[i], 4);
     // The solver's "up" against gravity: a few degrees while the Joy-Con is still, or an axis is wrong.
@@ -1925,34 +1977,69 @@ void Step(uint32_t chan) {
     const float length = std::max(Len(s.acc), 0.01f);
     const float tilt = std::acos(std::clamp(-(up[0] * s.acc.x + up[1] * s.acc.y + up[2] * s.acc.z) / length, -1.0f, 1.0f)) *
                        (360.0f / kTau);
-    std::fprintf(stderr, "[mpls] chan %u mode %u solved %u failed %u gyro %.2f %.2f %.2f bias %.4f heading %.0f fix %.0f kpad rate %.3f %.3f %.3f tilt error %.0f g %.2f\n",
-                 chan, mode, c.solved, c.solveFailed, s.gyro.x, s.gyro.y, s.gyro.z, c.still.bias.x,
-                 c.lastHeading * 57.3f, c.headingFix * 57.3f, rate[0], rate[1], rate[2], tilt, length);
+    const fusion::V3 b = c.tracker.bias * (360.0f / kTau);
+    std::fprintf(stderr, "[mpls] chan %u mode %u solved %u failed %u gyro %.2f %.2f %.2f bias %.2f %.2f %.2f deg/s heading %.0f turned %.1f kpad rate %.3f %.3f %.3f tilt error %.0f g %.2f\n",
+                 chan, mode, c.solved, c.solveFailed, s.gyro.x, s.gyro.y, s.gyro.z, b.x, b.y, b.z,
+                 c.lastHeading * 57.3f, c.turnedBy * 57.3f, rate[0], rate[1], rate[2], tilt, length);
+    std::fprintf(stderr, "[mpls] chan %u reads %u repeated %u samples %u, reports lost %llu, work %.0f us a time, worst %.0f\n",
+                 chan, c.reads, c.repeats, c.given, static_cast<unsigned long long>(g_rings[chan][0].lost),
+                 armTicksToNs(c.workTicks) / 1000.0 / c.works, armTicksToNs(c.worstTicks) / 1000.0);
+    c.turnedBy = 0;
+    c.reads = c.repeats = c.given = c.works = 0;
+    c.workTicks = c.worstTicks = 0;
   }
-  if (c.count == 0) HoldLastSample(c);  // a frame without reports still needs one status
-  c.last = c.samples[0];
-  if (g_settings.fakeMotion == 2) c.count = 1;
-  if (g_settings.fakeMotion == 1) {
-    // A full swing every 0.3 s while a shoulder button is held: at this frame rate one short pulse
-    // leaves too few samples for the game to see a punch.
-    const bool punching = held & (HidNpadButton_R | HidNpadButton_L | HidNpadButton_AnySL | HidNpadButton_AnySR);
-    if (punching && c.punchTick == 0) c.punchTick = now;
-    if (!punching) c.punchTick = 0;
-    const float phase = punching ? std::fmod(armTicksToNs(now - c.punchTick) / 1e9f, 0.3f) / 0.3f : 0.0f;
-    const float thrust = punching ? 3.0f * std::sin(phase * 6.2832f) : 0.0f;
-    Sample& s = c.samples[0];
-    s.acc = {0, -1, thrust};
-    s.nunchukAcc = {0, -1, thrust};
-    s.posX = c.posX;
-    s.posY = c.posY;
+}
+
+// Test (fake_motion 1): a full swing every 0.3 s while a shoulder button is held.
+void FakeSwing(Channel& c, uint32_t chan, u64 now) {
+  const u64 held = padGetButtons(&c.pad);
+  const bool punching = held & (HidNpadButton_R | HidNpadButton_L | HidNpadButton_AnySL | HidNpadButton_AnySR);
+  if (punching && c.punchTick == 0) c.punchTick = now;
+  if (!punching) c.punchTick = 0;
+  const float phase = punching ? std::fmod(armTicksToNs(now - c.punchTick) / 1e9f, 0.3f) / 0.3f : 0.0f;
+  const float thrust = punching ? 3.0f * std::sin(phase * 6.2832f) : 0.0f;
+  Sample& s = c.samples[0];
+  s.acc = {0, -1, thrust};
+  s.nunchukAcc = {0, -1, thrust};
+  FilterSample(c, chan, s);
+  c.count = 1;
+}
+
+// What a KPADRead gets: every sample made since this reader's last read, newest first, at most 16 as on the Wii.
+// False: it read a moment ago; what came since waits for its next read.
+bool Deliver(uint32_t chan, Channel& c, Reader& reader) {
+  const u64 now = armGetSystemTick();
+  if (reader.when != 0 && armTicksToNs(now - reader.when) < 6'000'000) return false;
+  const u64 fresh = c.madeCount - std::min(reader.seen, c.madeCount);
+  if (fresh == 0 && reader.when != 0 && armTicksToNs(now - reader.when) < 10'000'000) return false;
+  reader.when = now;
+  reader.seen = c.madeCount;
+  ++c.reads;
+  if (fresh == 0 || c.paused) {  // a frame without reports still needs one status
+    c.samples[0] = HeldSample(c, chan);
     c.count = 1;
+    ++c.repeats;
+  } else {
+    c.count = static_cast<uint32_t>(std::min<u64>(fresh, kMaxSamples));
+    for (uint32_t i = 0; i < c.count; ++i) c.samples[i] = c.made[(c.madeCount - 1 - i) % c.made.size()];
+    c.given += c.count;
   }
+  if (g_settings.fakeMotion == 2) c.count = 1;
+  if (g_settings.fakeMotion == 1) FakeSwing(c, chan, now);
+  return true;
 }
 
 void WriteFloat(uint32_t a, float v) {
   uint32_t bits;
   std::memcpy(&bits, &v, 4);
   Memory::Write32(a, bits);
+}
+
+float ReadFloat(uint32_t a) {
+  const uint32_t bits = Memory::Read32(a);
+  float v;
+  std::memcpy(&v, &bits, 4);
+  return v;
 }
 
 void WriteVec(uint32_t a, Vec v) {
@@ -1962,14 +2049,14 @@ void WriteVec(uint32_t a, Vec v) {
 }
 
 void WriteStatus(uint32_t a, const Channel& c, const Sample& s, const Sample* older, uint32_t trig, uint32_t release) {
+  const kpad::Motion& m = s.motion;
   for (uint32_t o = 0; o < kStatusSize; o += 4) Memory::Write32(a + o, 0);
   Memory::Write32(a + kHold, c.hold);
   Memory::Write32(a + kTrig, trig);
   Memory::Write32(a + kRelease, release);
-  WriteVec(a + kAcc, s.acc);
-  WriteFloat(a + kAccValue, Len(s.acc));
-  const Vec delta = older ? Vec{s.acc.x - older->acc.x, s.acc.y - older->acc.y, s.acc.z - older->acc.z} : Vec{};
-  WriteFloat(a + kAccSpeed, Len(delta));
+  WriteVec(a + kAcc, Vec{m.acc.x, m.acc.y, m.acc.z});
+  WriteFloat(a + kAccValue, m.accValue);
+  WriteFloat(a + kAccSpeed, m.accSpeed);
   WriteFloat(a + kPos, s.posX);
   WriteFloat(a + kPos + 4, s.posY);
   if (older) {
@@ -1980,8 +2067,8 @@ void WriteStatus(uint32_t a, const Channel& c, const Sample& s, const Sample* ol
   }
   WriteFloat(a + kHorizon, 1.0f);
   WriteFloat(a + kDist, 2.0f);
-  WriteFloat(a + kAccVertical, -s.acc.y);
-  WriteFloat(a + kAccVertical + 4, s.acc.z);
+  WriteFloat(a + kAccVertical, m.verticalX);
+  WriteFloat(a + kAccVertical + 4, m.verticalY);
   Memory::Write8(a + kWpadErr, 0);
   const bool onScreen = std::fabs(s.posX) <= 1.1f && std::fabs(s.posY) <= 1.1f;
   Memory::Write8(a + kDpdValid, onScreen ? 2 : 0);
@@ -1990,8 +2077,9 @@ void WriteStatus(uint32_t a, const Channel& c, const Sample& s, const Sample* ol
     Memory::Write8(a + kDataFormat, kFmtFreestyleAccDpd);
     WriteFloat(a + kFsStick, c.stickX);
     WriteFloat(a + kFsStick + 4, c.stickY);
-    WriteVec(a + kFsAcc, s.nunchukAcc);
-    WriteFloat(a + kFsAccValue, Len(s.nunchukAcc));
+    WriteVec(a + kFsAcc, Vec{m.nunchuk.x, m.nunchuk.y, m.nunchuk.z});
+    WriteFloat(a + kFsAccValue, m.nunchukValue);
+    WriteFloat(a + kFsAccSpeed, m.nunchukSpeed);
   } else {
     Memory::Write8(a + kDevType, kDevCore);
     Memory::Write8(a + kDataFormat, kFmtCoreAccDpd);
@@ -2004,7 +2092,7 @@ void WriteStatus(uint32_t a, const Channel& c, const Sample& s, const Sample* ol
     return;
   }
   // No solver work area yet: rate in turns per second and its integral, remote axes unturned.
-  WriteVec(a + kMpls, Vec{s.gyro.x / kTau, s.gyro.y / kTau, s.gyro.z / kTau});
+  WriteVec(a + kMpls, KpadRate(s.gyro));
   WriteVec(a + kMplsAngle, c.angle);
   WriteVec(a + kMplsDirX, Vec{1, 0, 0});
   WriteVec(a + kMplsDirX + 12, Vec{0, 1, 0});
@@ -2013,14 +2101,9 @@ void WriteStatus(uint32_t a, const Channel& c, const Sample& s, const Sample* ol
 
 }  // namespace
 
-// dvd.cpp, every file the game looks up: which sport is loaded. Table tennis, swordplay and archery are played
-// facing the TV; a plane or a canoe turns for real.
-extern "C" void WsportsNoteDiscFile(const char* path) {
-  path = path ? std::strstr(path, "Stage/") : nullptr;
-  if (path == nullptr || std::strstr(path, "Scene/") == nullptr) return;
-  const bool swing = !std::strncmp(path + 6, "Png", 3) || !std::strncmp(path + 6, "Swf", 3) || !std::strncmp(path + 6, "Arc", 3);
-  g_scene.store(swing ? Scene::Swing : Scene::Other, std::memory_order_relaxed);
-}
+// The DVD hook is shared with both titles. Physical orientation has no
+// sport-specific return spring.
+extern "C" void WsportsNoteDiscFile(const char*) {}
 
 extern "C" int WsportsToastLines(char (*lines)[64], int maxLines) {
   const u64 now = armGetSystemTick();
@@ -2096,8 +2179,7 @@ void WatchdogMain(void*) {
   uint64_t lastCreated = 0;
   int64_t lastProgressMs = 0;
   int64_t lastLoopMs = 0;
-  for (;;) {
-    svcSleepThread(500'000'000);
+  while (SleepUnlessStopping(500'000'000)) {
     const int64_t since = WsportsMsSinceXfbPresent();
     const int64_t now = static_cast<int64_t>(armGetSystemTick() / (armGetSystemTickFreq() / 1000));
     // A loop that took far longer than its half second: the console slept or the game was paused in the HOME
@@ -2154,14 +2236,16 @@ void WatchdogMain(void*) {
       std::fprintf(stderr, "[diag] hang: aborting for a crash report\n");
       DumpGuestContext("live", GetPersistentCpuContext());
       FlushLog();
+      if (kartpad_fatal) kartpad_fatal("the game stopped drawing", __builtin_return_address(0));  // writes the saves first
       svcBreak(0, 0, 0);
     }
   }
 }
 
 void StartWatchdog() {
-  static Thread thread;
-  if (R_SUCCEEDED(threadCreate(&thread, WatchdogMain, nullptr, nullptr, 0x10000, 0x20, -2))) threadStart(&thread);
+  MakeStopEvent();
+  if (R_SUCCEEDED(threadCreate(&g_watchdogThread, WatchdogMain, nullptr, nullptr, 0x10000, 0x20, -2)))
+    g_watchdogOn = R_SUCCEEDED(threadStart(&g_watchdogThread));
 }
 
 }  // namespace
@@ -2210,12 +2294,45 @@ void __libnx_exception_handler(ThreadExceptionDump* e) {
 }
 }
 
+// Ends this file's threads and puts back what outlives the process (the split Joy-Cons, the clocks picked in the
+// menu). Call it on every way out, before the services close and before other threads are parked; it takes at most
+// about a second, any thread may call it, and a second call waits for the first. Without it the sensor thread read a closed
+// hid service while the program ended (2345-0008, v1.3.2).
+extern "C" void kartpad_sensors_stop() {
+  static std::atomic<Handle> stopper{0};
+  static std::atomic<bool> stopped{false};
+  const Handle self = threadGetCurHandle();
+  if (g_stopping.exchange(true)) {  // whoever comes second goes on to close services too: only once the first is done
+    for (int i = 0; i < 1200 && !stopped && stopper != self; ++i) svcSleepThread(1'000'000);
+    return;
+  }
+  stopper = self;
+  const auto join = [self](Thread& thread, std::atomic<bool>& on) {
+    if (on.exchange(false) && thread.handle != self) waitSingleHandle(thread.handle, 400'000'000);
+  };
+  if (g_sensorThreadOn || g_watchdogOn) ueventSignal(&g_stopEvent);
+  join(g_sensorThread, g_sensorThreadOn);
+  join(g_watchdogThread, g_watchdogOn);
+  // The game's thread may be in the same call; the caller may be that thread itself, so not for ever.
+  for (int i = 0; i < 50; ++i) {
+    if (mutexTryLock(&g_ringLock)) {
+      mutexUnlock(&g_ringLock);
+      break;
+    }
+    svcSleepThread(1'000'000);
+  }
+  if (g_resetAssignment) ResetAssignment();
+  RestoreGpuProfile();
+  RestoreCpu();
+  stopped = true;
+}
+
 // The host thread that runs guest code: the first one to ask for a controller.
 static Handle g_guestHostThread = 0;
 extern "C" bool WsportsOnGuestThread() { return g_guestHostThread != 0 && threadGetCurHandle() == g_guestHostThread; }
 
 // wpad.cpp reports the attached device through this.
-extern "C" bool WsportsProbe(uint32_t chan, uint32_t* type) {
+static bool Probe(uint32_t chan, uint32_t* type, bool read) {
   if (chan >= kChannels) return false;
   static bool loaded = false;
   if (!loaded) {
@@ -2234,7 +2351,7 @@ extern "C" bool WsportsProbe(uint32_t chan, uint32_t* type) {
     if (g_grip == Grip::Single) EnterSingleGrip();
     g_autoMenuUntil = armGetSystemTick() + armNsToTicks(8'000'000'000);  // WatchAutoMenu
   }
-  Step(chan);
+  Step(chan, read);
   const Channel& c = g_channels[chan];
   if (!c.hasRemote) return false;
   // Every remote carries a MotionPlus; it shows up once the game switches it on (KPADEnableMpls),
@@ -2244,9 +2361,11 @@ extern "C" bool WsportsProbe(uint32_t chan, uint32_t* type) {
   return true;
 }
 
+extern "C" bool WsportsProbe(uint32_t chan, uint32_t* type) { return Probe(chan, type, false); }
+
 extern "C" int32_t KPADReadEx_HLE(uint32_t chan, uint32_t buf, uint32_t len, uint32_t errPtr, uint32_t) {
   uint32_t type = 0;
-  if (buf == 0 || len == 0 || !WsportsProbe(chan, &type)) {
+  if (buf == 0 || len == 0 || !Probe(chan, &type, true)) {
     if (buf != 0 && len != 0) {
       for (uint32_t o = 0; o < kStatusSize; o += 4) Memory::Write32(buf + o, 0);
       Memory::Write8(buf + kDevType, kDevNotFound);
@@ -2256,21 +2375,22 @@ extern "C" int32_t KPADReadEx_HLE(uint32_t chan, uint32_t buf, uint32_t len, uin
     return 0;
   }
   Channel& c = g_channels[chan];
-  Reader& reader = ReaderFor(buf);
-  if (reader.batch == c.batch) {
+  Reader& reader = ReaderFor(chan, buf);
+  if (!Deliver(chan, c, reader)) {
     if (errPtr) Memory::Write32(errPtr, static_cast<uint32_t>(-1));
     return 0;
   }
-  reader.batch = c.batch;
   const uint32_t n = std::min({len, kMaxSamples, c.count});
+  const uint32_t state = kKpadStateBase + chan * kKpadStateStride;
+  // KPAD works the buttons out once per read and gives every sample the same edges (its default mode, which neither
+  // game changes). Baseball's VS screen does not look at the newest sample: with the edges only there it saw a press
+  // just when a read happened to hold a single one.
+  const uint32_t trig = c.hold & ~reader.prevHold, release = reader.prevHold & ~c.hold;
   for (uint32_t i = 0; i < n; ++i) {
-    // Button edges go on the newest sample only, so code that ORs samples sees one press.
-    const uint32_t trig = i == 0 ? c.hold & ~reader.prevHold : 0;
-    const uint32_t release = i == 0 ? reader.prevHold & ~c.hold : 0;
     // Every press the game is handed, with the guest code that asked (baseball's VS screen ignored
     // presses that the 2-second batch log could not show, run61).
     static uint32_t pressLines = 0;
-    if (trig != 0 && pressLines < 400) {
+    if (i == 0 && trig != 0 && pressLines < 400) {
       ++pressLines;
       std::fprintf(stderr, "[kpad] chan %u trig 0x%x hold 0x%x buf 0x%08x n %u lr 0x%08x dev %s\n", chan, trig, c.hold,
                    buf, n, GetPersistentCpuContext().lr, NunchukShown(c) ? "nunchuk" : "core");
@@ -2278,12 +2398,9 @@ extern "C" int32_t KPADReadEx_HLE(uint32_t chan, uint32_t buf, uint32_t len, uin
     WriteStatus(buf + i * kStatusSize, c, c.samples[i], i + 1 < n ? &c.samples[i + 1] : nullptr, trig, release);
   }
   reader.prevHold = c.hold;
-  c.prevAcc = c.samples[0].acc;
-  c.prevNunchuk = c.samples[0].nunchukAcc;
   // KPAD keeps the newest status at the start of its channel state (KPADReadEx fills dev, err and
   // format there at 800CC208); KPAD's own getters read it.
   if (n != 0) {
-    const uint32_t state = kKpadStateBase + chan * kKpadStateStride;
     for (uint32_t o = 0; o < kStatusSize; o += 4) Memory::Write32(state + o, Memory::Read32(buf + o));
   }
   if (errPtr) Memory::Write32(errPtr, static_cast<uint32_t>(kKpadErrNone));
