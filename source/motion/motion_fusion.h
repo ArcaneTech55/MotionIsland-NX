@@ -132,10 +132,17 @@ class Estimator {
     const float z[3] = {rate.x - bias.x, rate.y - bias.y, rate.z - bias.z};
     for (int i = 0; i < 3; ++i) Scalar(kB + i, z[i], sigma * sigma);
     Apply();
+    certain = bias;
+  }
+  // The rest rate this Joy-Con had the last time it was measured (joycon_memory.h): near the truth, not sure.
+  void Know(V3 rate) {
+    bias = certain = rate;
+    SetDiagonal(kB, kKnownBias);
   }
   float BiasDoubt() const { return std::sqrt(std::max({p[kB][kB], p[kB + 1][kB + 1], p[kB + 2][kB + 2]})); }
   float OffsetDoubt() const { return std::sqrt(std::max({p[kO][kO], p[kO + 1][kO + 1], p[kO + 2][kO + 2]})); }
   bool Faulty() const { return faulty; }
+  V3 Certain() const { return certain; }  // the rest rate as it was last measured, or known from before
 
 #ifdef WUHU_TUNING
  public:
@@ -148,6 +155,8 @@ class Estimator {
   WUHU_TUNED float kEasy = 0.5f;           // rad/s
   WUHU_TUNED float kMemory = 20.0f;       // s
   static constexpr float kFirstBias = 0.005f;   // rad/s: 0.3 deg/s
+  static constexpr float kKnownBias = 0.002f;   // rad/s, for one known from another day
+  static constexpr float kByGravity = 0.15f;    // how much of a correction by gravity the rest rate gets
   static constexpr float kBiasWalk = 5e-5f;     // rad/s per root second
   static constexpr float kFirstOffset = 0.05f;  // g
   WUHU_TUNED float kOffsetWalk = 4e-4f;   // g per root second
@@ -165,6 +174,12 @@ class Estimator {
   V3 calmForce;
   float calm = 0;
   bool faulty = false;
+  V3 certain;  // the rest rate as it was last measured
+  // The accelerometer turns out to be faulty: what was learnt by it does not count.
+  void Faulted() {
+    if (!faulty) bias = certain, SetDiagonal(kB, kFirstBias);
+    faulty = true;
+  }
   // Gravity and offset at once, for a sensor that is far off. With the gyro's own turning known (`spin`), every
   // reading is f = spin^T u + o: linear in both, so no first guess is needed, only a few different poses.
   Quat spin;
@@ -217,7 +232,8 @@ class Estimator {
     // The solution leans on the gyro's turning over many seconds: a drift not yet measured makes up an error by itself.
     const float least = 0.4f + 80.0f * BiasDoubt();
     if (weight < 1.0f || !Solve(up, off) || (!faulty && Norm(off) < least)) return;
-    solved = faulty = true;
+    solved = true;
+    Faulted();
     const V3 here = Back(spin, up * (1.0f / Norm(up)));  // up, in the hand
     const V3 thought = Rotate(q, here);
     const float lean = std::acos(std::clamp(thought.z, -1.0f, 1.0f));
@@ -264,7 +280,7 @@ class Estimator {
     const V3 left = calmForce - offset;
     const float n = Norm(left), off = std::fabs(n - 1.0f);
     if (off < 0.20f || n < 0.05f) return;
-    faulty = true;
+    Faulted();
     if (solved) return;  // Rescue looks after it
     // Shortest way back to 1 g; how the controller is turned later tells the rest.
     const V3 unit = left * (1.0f / n);
@@ -341,10 +357,16 @@ class Estimator {
     float k[kN];
     for (int i = 0; i < kN; ++i) k[i] = p[i][at] / s;
     if (at >= kV) {
-      // The hand model is only a model. What it cannot see, the direction about the vertical, it may not turn. And it
-      // says nothing about the gyro's rest rate: that is measured at rest (Rest) and nowhere else, so no way of moving
-      // the hand can be taken for a sensor error. The filter still knows how unsure that rate is.
-      k[2] = k[kB] = k[kB + 1] = k[kB + 2] = 0;
+      // The hand model is only a model. What it cannot see, the direction about the vertical, it may not turn. Of the
+      // gyro's rest rate it may correct a little, and only what gravity shows: a tilt the gyro reports and gravity does
+      // not. The part about the vertical, where a slow aim looks just the same, is measured at rest (Rest) and nowhere
+      // else, so no way of moving the hand can be taken for a sensor error.
+      k[2] = 0;
+      const bool plain = !faulty && seconds > 8.0f && fastest < 1.0f && Norm(offset) < 0.25f;
+      const V3 up = Back(q, {0, 0, 1});
+      V3 b{k[kB], k[kB + 1], k[kB + 2]};
+      b = (b - up * Dot(b, up)) * (plain ? kByGravity : 0.0f);
+      k[kB] = b.x, k[kB + 1] = b.y, k[kB + 2] = b.z;
     }
     for (int i = 0; i < kN; ++i) dx[i] += k[i] * left;
     float row[kN];
@@ -414,11 +436,14 @@ struct Tracker {
   V3 pull;              // rad/s^2, how the rate changes
   V3 force;             // g, up at rest: the acceleration without the sensor's offset
   float seconds = 0;
+  uint32_t measured = 0;  // how often the rest rate was
+  // Known from another day; one measured since is better.
+  void Know(V3 rate) { if (measured == 0) filter.Know(rate); }
   // `sure`: asked when the controller seems to lie still, before its rate is taken for the rest rate.
   template <typename Sure>
   void Update(V3 raw, V3 acc, float dt, Sure sure) {
     rest.Update(raw, acc, dt);
-    if (rest.ready && sure()) filter.MeasureBias(rest.found, 0.0004f);
+    if (rest.ready && sure()) filter.MeasureBias(rest.found, 0.0004f), ++measured;
     last = seconds > 0 ? rate : raw - filter.bias;
     filter.Update(raw, acc, dt);
     bias = filter.bias;

@@ -28,6 +28,7 @@
 
 #include "kpad_motion.h"
 #include "motion_fusion.h"
+#include "joycon_memory.h"
 #include "joycon_players.h"
 #include "motion_input.h"
 #include "motion_pointing.h"
@@ -108,6 +109,8 @@ struct Settings {
   bool mplsLog = false;  // one line a second with what the MotionPlus sends and gets back
 };
 Settings g_settings;
+known::Memory g_known;  // each Joy-Con's drift from the evenings before
+constexpr const char* kKnownPath = "sdmc:/switch/wiisportsresort/joycons.cfg";
 
 void LoadSettings() {
   std::FILE* f = std::fopen("sdmc:/switch/wiisportsresort/controls.cfg", "r");
@@ -332,6 +335,8 @@ struct Channel {
   u64 lastSampling = 0;
   float posX = 0, posY = 0;
   fusion::Tracker tracker, otherHand;
+  bool tellKnown = false;  // another controller, which g_known has not heard of yet
+  uint32_t told = 0;       // measurements of the drift that g_known has
   pointing::Pointer pointer;
   fusion::Quat shown;  // the attitude at the moment of the read
   heading::Pose pose;
@@ -475,6 +480,7 @@ void AttachSensors(Channel& c, uint32_t chan, u32 style, u32 sides) {
   std::fprintf(stderr, "[motion] chan %u: system drift correction %d (0x%x)\n", chan, g_settings.zeroDrift, loose);
   WatchSensors(chan, c.hasRemote, c.remote, c.hasNunchuk, c.nunchuk);
   c.moved = false;
+  c.tellKnown = true;
   c.seenNunchuk = 0;
   c.otherHand = {};
   c.prevNunchuk = {0, -1, 0};
@@ -489,6 +495,7 @@ void AttachSensors(Channel& c, uint32_t chan, u32 style, u32 sides) {
     // previous assignment may be delivered to this player's next read.
     c.posX = c.posY = 0;
     c.tracker = {};
+    c.told = 0;
     c.pointer = {};
     c.recentrePointer = c.handReset = false;
     c.motion = {};
@@ -1801,9 +1808,26 @@ Sample HeldSample(Channel& c, uint32_t chan) {
   return s;
 }
 
+// Between the game's thread and the notes on each Joy-Con's drift (joycon_memory.h). Nothing here waits.
+void Remember(uint32_t chan, Channel& c) {
+  if (c.tellKnown) {
+    constexpr u32 kJoyCon = HidNpadStyleTag_NpadJoyDual | HidNpadStyleTag_NpadJoyLeft | HidNpadStyleTag_NpadJoyRight;
+    const bool joyCon = c.hasRemote && (c.style & kJoyCon);
+    if (joyCon ? g_known.Attached(chan, c.npad, c.remoteIsLeft ? 0 : 1, g_settings.zeroDrift) : g_known.Detached(chan)) c.tellKnown = false;
+    return;
+  }
+  fusion::V3 bias;
+  if (g_known.Take(chan, bias)) {
+    c.tracker.Know(bias);
+    std::fprintf(stderr, "[motion] chan %u: drift known from before: %.3f %.3f %.3f deg/s\n", chan, bias.x * 57.29578f, bias.y * 57.29578f, bias.z * 57.29578f);
+  }
+  if (c.told != c.tracker.measured && g_known.Measured(chan, c.tracker.filter.Certain())) c.told = c.tracker.measured;
+}
+
 // Every report since the last call becomes a sample at once, whoever asked.
 void TakeMotion(uint32_t chan, Channel& c, uint8_t mode) {
   const u64 start = armGetSystemTick();
+  Remember(chan, c);
   pointing::SampleAge age;
   const size_t got = c.hasRemote ? TakeReports(chan, 0, c.lastSampling, c.reports, &age) : 0;
   const size_t gotNunchuk = c.hasNunchuk ? TakeReports(chan, 1, c.seenNunchuk, c.nunchukReports) : 0;
@@ -2207,6 +2231,7 @@ void WatchdogMain(void*) {
   int64_t lastProgressMs = 0;
   int64_t lastLoopMs = 0;
   while (SleepUnlessStopping(500'000'000)) {
+    g_known.Serve(kKnownPath, known::AskSystem);
     const int64_t since = WsportsMsSinceXfbPresent();
     const int64_t now = static_cast<int64_t>(armGetSystemTick() / (armGetSystemTickFreq() / 1000));
     // A loop that took far longer than its half second: the console slept or the game was paused in the HOME
