@@ -54,6 +54,29 @@ std::optional<std::size_t> SlotOf(const wiinand::MiiDatabase& db, std::uint32_t 
 
 }  // namespace
 
+// runtime_host_switch.cpp: hairstyles only the Switch has become the Wii's closest ones, compared by shape.
+extern "C" void WsportsClosestHair(int* style, int* flip, int count) __attribute__((weak));
+
+static void MatchHair(std::vector<mkw::switch_mii::SwitchMii>& miis) {
+  std::vector<int> style, flip;
+  std::vector<std::size_t> which;
+  for (std::size_t i = 0; i < miis.size(); ++i) {
+    if (miis[i].hairStyle < 72) continue;
+    which.push_back(i);
+    style.push_back(miis[i].hairStyle);
+    flip.push_back(miis[i].hairFlip != 0);
+  }
+  if (which.empty() || !WsportsClosestHair) return;
+  WsportsClosestHair(style.data(), flip.data(), static_cast<int>(which.size()));
+  for (std::size_t k = 0; k < which.size(); ++k) {
+    auto& mii = miis[which[k]];
+    std::fprintf(stderr, "[miis] hairstyle %d has no Wii version: %d%s\n", static_cast<int>(mii.hairStyle), style[k],
+                 style[k] >= 72 ? " (shapes not compared, an estimate is used)" : flip[k] ? " mirrored" : "");
+    mii.hairStyle = static_cast<decltype(mii.hairStyle)>(style[k]);
+    mii.hairFlip = static_cast<decltype(mii.hairFlip)>(flip[k]);
+  }
+}
+
 extern "C" void WsportsSyncMiis() {
   std::vector<mkw::switch_mii::SwitchMii> miis;
   std::string error;
@@ -61,6 +84,7 @@ extern "C" void WsportsSyncMiis() {
     std::fprintf(stderr, "[miis] %s\n", error.c_str());
     return;
   }
+  MatchHair(miis);
   const auto existing = ReadFile();
   std::optional<wiinand::MiiDatabase> db;
   if (existing) {

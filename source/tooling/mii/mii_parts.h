@@ -9,4 +9,7 @@ enum { kMiiBc4 = 3, kMiiBc5 = 4, kMiiAstc4x4 = 6 };
 
 // shape = ShapeMid.dat, texture = NXTextureMidSRGB.dat. Returns a new block of *bytes bytes, or NULL.
 uint8_t* mii_parts_make(const uint8_t* shape, size_t shapeBytes, const uint8_t* texture, size_t textureBytes, size_t* bytes);
+// Replaces every hairstyle only the Switch has (72 to 131) by the Wii's closest one, mirrored if that fits better.
+// Styles stay as they are when the shapes cannot be read.
+void mii_hair_closest(const uint8_t* shape, size_t shapeBytes, int* style, int* flip, int count);
 uint8_t* mii_texture_read(const uint8_t* data, size_t bytes, int w, int h, int format);

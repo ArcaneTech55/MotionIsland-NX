@@ -895,3 +895,5 @@ uint8_t* mii_parts_make(const uint8_t* shape, size_t shapeBytes, const uint8_t* 
   *bytes = o.size;
   return o.p;
 }
+
+#include "mii_hair.c"

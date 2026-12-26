@@ -31,3 +31,16 @@ void __wrap_func_800D1FC8(CpuContext* ctx) {
   if (!NativeSqrt(ctx)) __real_func_800D1FC8(ctx);
 }
 }
+
+// Mii portraits. Each one is built in a heap of its own, drawn into its picture, and the heap is destroyed at once: on
+// a Wii the GPU has read the shapes by then. Here the draws may still be queued, and whatever was loaded next into that
+// memory went into the picture: no glasses, no face, torn or missing heads, in every sport. A heap's memory is therefore
+// given back only when everything queued has been read. Heaps are destroyed while loading, not during play.
+extern "C" {
+void GX_HLE_WaitDrawn();  // gx_stubs.cpp
+void __real_func_800B3AD0(CpuContext* ctx);  // EGG::ExpHeap::destroy
+void __wrap_func_800B3AD0(CpuContext* ctx) {
+  GX_HLE_WaitDrawn();
+  __real_func_800B3AD0(ctx);
+}
+}
