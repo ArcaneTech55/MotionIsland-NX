@@ -1,201 +1,105 @@
-# Sports Collection NX
+# WuhuMotion NX
 
-*Wii Sports* and *Wii Sports Resort* as native Nintendo Switch homebrew, with one launcher for both. Made through static
-recompilation: the games' code is translated to C++ and compiled for the Switch. It is not an emulator.
+*Wii Sports* and *Wii Sports Resort* as native Nintendo Switch homebrew, with the Joy-Con motion pipeline rebuilt from the sensor up.
 
-**[Open the web installer](https://youlax.github.io/sports-collection-nx/install/)**
+[![Licence: GPL v3](https://img.shields.io/badge/licence-GPLv3-blue.svg)](LICENSE)
+![Platform: Nintendo Switch](https://img.shields.io/badge/platform-Nintendo%20Switch%20(AArch64)-red.svg)
+![Language: C++20](https://img.shields.io/badge/C%2B%2B-20-00599C.svg)
+
+WuhuMotion NX is a fork of [**Sports Collection NX**](https://github.com/youlaX/sports-collection-nx) by
+[Alex](https://github.com/Alexgg1014) and [youla](https://github.com/youlaX). They ported both games, and everything here stands on
+their work. The games are **statically recompiled**: their PowerPC code is translated to C++ and compiled for the Switch's ARM64
+processor. It is not an emulator. [What this fork adds](#upstream-and-this-fork) is listed separately from what it inherited.
 
 > [!IMPORTANT]
-> This repository has no game code, game data or finished NROs. The installer makes them in your browser, from your own disc.
-> Do not share the NROs it makes: they contain translated game code.
+> There is no game code, game data or finished game NRO in this repository or its releases. You build the games on your own PC from
+> your own disc. Do not share the NROs you build: they contain translated game code.
 
-**Original author:** [Alex](https://github.com/Alexgg1014), who started the port and got both games running.
-**Port continued by:** youla, with the work listed under [What changed](#what-changed-since-the-first-version).
+> [!NOTE]
+> **Status of 1.6:** builds, and passes its simulations and PC tests. Motion feel, frame rate at stock clocks and the sensor bar have
+> **not yet been confirmed on a Switch**. [docs/HARDWARE-TESTS.md](docs/HARDWARE-TESTS.md) lists what is open. Reports are welcome.
 
-## Important: clock speed
+## Features
 
-The games never raise your console's clocks. (From 1.1, handheld mode uses Nintendo's stock 460.8 MHz GPU profile; see
-[Version 1.1](#version-11-in-testing).) For smooth gameplay, these are the speeds they were tested at. Set them
-yourself with a clock tool such as sys-clk or Horizon OC:
+**Motion** ([how it works](docs/MOTION.md))
+- An error-state Kalman filter follows the Joy-Con's orientation, gyro drift **and accelerometer error** together
+- Drift is learnt without mistaking a slow, deliberate turn for it
+- Sensors are read on a thread of their own every 4 ms, independent of the frame rate, and no sample is dropped or used twice
+- Direction and pointer are brought forward to the moment the game reads them, so the age of a radio packet no longer shows as lag or jitter
+- The pointer is a real ray through the screen's plane; the controller's orientation never depends on it
+- One stick click recentres at once
 
-| Part | Handheld | Docked |
-|---|---|---|
-| CPU | 1785 MHz | 1785 MHz |
-| GPU | 768 MHz | 921 MHz |
-| Memory | 1600 MHz | 1600 MHz |
+**Sensor bar (experimental, optional)**
+- The right Joy-Con's infrared camera can look for an ordinary Wii sensor bar and correct the pointer's centre
+- It works out the camera's lens and mounting by itself, supports a bar above or below the TV, and falls back to the gyro when the bar is out of view
+- Off by default, and not needed by any game
 
-> [!WARNING]
-> **Switch v1 or Lite:** do not simply copy these. They can be too much for your console, above all in handheld mode. Read up
-> on safe limits for your model first. Raising clocks makes more heat, uses more battery and is at your own risk.
+**Speed, picture and sound** (versions 1.2 to 1.5 of this work, see the [changelog](CHANGELOG.md))
+- Native replacements for the hottest routines of Swordplay Showdown, checked against the translated code
+- Sound on a host thread of its own, disc reads and saves in the background
+- Ordered texture and palette updates; shaders for every known pipeline compiled in advance
 
-At stock speed the games run, but matches slow down.
+**WuhuMotion Lab**, a small stand-alone test program, shows what a Joy-Con and its camera really report and records it for analysis.
 
-## Version 1.5, both games (in testing)
+## Results
 
-Measured in the PC test build and in simulations; speed, feel, sound and flicker still have to be confirmed on a console.
+Everything in this table was measured **on a PC**, in simulation or in the PC test build. Console results will be added when there are any.
 
-- **Motion**: the pointer no longer steers the controller's direction (it caused locked paddles and an unwanted pull to the centre).
-  The game now learns each sensor's drift carefully, for the small errors a calibrated Joy-Con really has. Simulated: a paddle held for
-  a minute ends at most 1.7 degrees off instead of 59; slow aiming stays within 0.3 degrees. With a very steady hand, golf and bowling
-  can drift a few degrees more than in 1.4; clicking the stick recentres.
-- **Pointer** is shown 24 ms ahead of the hand (12 ms in 1.4; `pointer_ahead` in `controls.cfg`, 0 = off).
-- **Colours and textures**: a palette or texture changed in place is now always read again, a possible cause of flicker.
-- **Speed**: in Resort's Swordplay Showdown about 20 % less work for the game thread (PC). Whether the heaviest fights now hold 60 FPS at
-  stock clocks is not known.
-- **Sound** is computed on a thread of its own, so a slow frame no longer delays it. If the sound or stability got worse, put
-  `wsports_snd_host 0` in the game's `perf.cfg`: that is the way 1.4 did it.
+| What | 1.5 | 1.6 |
+|---|---:|---:|
+| Tilt error, typical Joy-Con: median / 95 % / worst | 2.12° / 3.12° / 20.6° | **0.56° / 2.11° / 3.7°** |
+| Tilt error, poorly calibrated Joy-Con: median / 95 % / worst | 4.36° / 6.54° / 22.8° | **1.18° / 4.73° / 9.0°** |
+| Heading lost after 3 minutes, typical: mean / worst | 7.9° / 22.3° | **6.7° / 17.3°** |
+| Direction at the moment of the read, sword cuts (RMS) | 5.16° | **1.24°** |
+| Direction at the moment of the read, table tennis rally (RMS) | 2.77° | **0.87°** |
+| Pointer's false movement from frame to frame while aiming (RMS) | 0.234° | **0.023°** |
+| Tremor left in a pointer held still (RMS) | 1.35° | **0.78°** |
+| Golf swing speed with a 0.1 g accelerometer error | 6.2 % off | **1.2 % off** |
 
-## Version 1.4, Wii Sports (in testing)
+Not everything got better. Where 1.6 is worse:
 
-The Resort work of 1.2 to 1.4, moved to this game's own code. Measured in the PC test build; speed, feel and sound still have to be
-confirmed on a console.
+| What | 1.5 | 1.6 |
+|---|---:|---:|
+| Tilt error with a *perfect* sensor, median | **0.13°** | 0.26° |
+| Pointer in a long steady sweep (RMS) | **1.75°** | 2.36° |
+| Slow upward turn of 0.5 to 4 °/s | **≤ 0.10° lost** | ≤ 0.89° lost |
+| Shaky hand, 0.3 °/s sensor drift, same pose for over 5 minutes, never recentred | 60° | 152° |
 
-- **Motion**: every movement sample reaches the game once and in order (before, about 2 % of the Nunchuk hand's were lost or doubled).
-  The pointer stays centred and is shown 12 ms ahead of the hand (`pointer_ahead` in `controls.cfg`, 0 = off).
-- **Boxing with one Joy-Con**: the resting fist no longer repeats the punches of the other one, and leaning is as strong as with two.
-- **Loading**: big disc reads and saves no longer stop the game (`dvd_async`, 0 = off).
-- **Speed**: up to 5 % less work for the game thread. 60 FPS in every match is still not expected at stock clocks.
-- **Music**: gaps while a sport loads are shorter (longest per load 10-70 ms before, 0-50 ms now, on a slowed PC; `audio_int_tick`, 0 = off).
-- **Mii pictures** wait until they are drawn before their memory is reused.
-- **Shaders**: compiled in advance for all pipelines seen on a console or in the tests, multiplayer and training included.
-- **HOME menu**: Wii Menu ends the game in order, Reset returns to the title.
+Run them yourself: `python tools/motion-bench/run.py`. It compares with Madgwick, Mahony, xioTechnologies' Fusion and
+GamepadMotionHelpers too. The golf and long-hold rows come from tests that run the games' own code and need your disc.
 
-## Version 1.4, Resort only (in testing)
-
-Measured in the PC test build; speed, feel and sound still have to be confirmed on a console.
-
-- **Speed**: about 7 % less processor work per frame, up to 20 % less on the thread that prepares the graphics. The heaviest scenes
-  (Swordplay with many opponents) are still not expected to hold 60 FPS at stock clocks.
-- **Motion**: slow turns, fast swings and long sessions no longer pull the controller's direction away; the pointer stays centred
-  better and is shown 12 ms ahead of the hand (`pointer_ahead` in `controls.cfg`, 0 = off).
-- **Music** goes on while a sport loads (`audio_int_tick`, 0 = off).
-- **Instructional Video** no longer ends the game (it returns to the title), and leaving the game shuts everything down in order.
-- **After sleep** the game continues where it was instead of replaying the missed time.
-- **Shaders**: 126 more pipelines, and none without its compiled code any more.
-
-## Version 1.3.2, Resort only (in testing)
-
-- Crashes during play fixed (Power Cruising and anything else with splashes, sparks or dust). 1.3 had switched on a shortcut that does not fit this game.
-- The same shortcut made the game wait for the graphics at every effect. That is gone; how much faster Swordplay Showdown gets on a console is not measured yet.
-- A damaged draw no longer ends the game; the reason is written to `last_error.txt`.
-
-## Version 1.3.1, Resort only (in testing)
-
-- 1.3 crashed on the console at its first save, usually while a sport loaded. Fixed; quitting also waits for unfinished saves.
-
-## Version 1.3, Resort only (in testing)
-
-"PC" means checked in the PC test build; speed and feel still have to be confirmed on a console.
-
-- **Speed Slice**: 1.2 compared whole vertex arrays for every cut piece, which slowed matches to 14-36 FPS and still left pieces out.
-  Each array is now uploaded once and compared only if the game wrote to it. PC.
-- **Pauses**: scene changes run their slowest loops natively, saving happens in the background, and 182 more pipelines are included,
-  most of them for Golf, which stood still for about 13 seconds the first time. PC.
-- **Motion**: the heading no longer drifts to one side (Table Tennis), Frisbee throws are read better, the stick recentres.
-- **Game threads** start with the Wii's floating point mode. PC.
-
-## Version 1.2, Resort only (in testing)
-
-Wii Sports stays at 1.1 for now. "PC" means compared side by side with 1.1 in the PC test build; the rest still has to be
-confirmed on a console.
-
-- **Mii pictures** no longer miss glasses, faces or whole heads. The game frees a picture's shapes right after drawing it;
-  that memory is now given back only when the queued drawing has read it (`EGG::ExpHeap::destroy`). PC.
-- **Speed Slice**: pieces and scenery no longer vanish after many cuts. Vertex arrays shared by many pieces go to the GPU
-  once a frame, not once a piece. PC.
-- **Pauses of 1 to 6 seconds** on the first visit to a sport: the shaders recorded on a console are included.
-- **Memory**: command memory that deko3d 0.5.0 lost every frame (about 15 MiB a minute) is used again.
-
-## Version 1.1 (in testing)
-
-The source for 1.1 is in this repository. The web installer still builds 1.0 until its parts are rebuilt.
-
-**Faster:**
-- The GPU compresses colour and depth buffers (perf.cfg `dk_compress 3`), which saves memory bandwidth in every frame.
-- The 2,000 functions that run most are placed side by side in the program (`work/pgo/*.order.ld`, made from profiles
-  recorded on the console). This means fewer cache and memory-page misses. It changes layout only, not behaviour.
-- Resort: vertex data is no longer hashed twice per frame when it fits in memory, and one GPU cache pass is skipped
-  (`dk_pass_l2 0`).
-- Handheld: the games use Nintendo's own 460.8 MHz handheld GPU profile, the one Nintendo gives other games, in place
-  of 307.2 MHz. CPU and memory clocks are not touched. Turn it off with `gpu_handheld_460 0` in perf.cfg.
-- perf.cfg `logging 0` (Resort) turns off perf.txt and kartpad-runtime.log.
-
-**Fixed:**
-- Swordplay's Speed Slice no longer closes after about a minute.
-- Wii Sports motion: gyro drift is learnt only while the Joy-Con lies still. Slow aiming, such as with a bow or the
-  pointer, is no longer cancelled out as drift.
-
-## Known issues
-
-- **Baseball can stay on the VS screen.** It accepts A only at certain moments: press A several times until it moves
-  on. The cause is not found yet.
-- **Not smooth at stock clocks.** Expect slowdowns in matches. See [clock speed](#important-clock-speed).
-- **The first version raised the clocks by itself.** If you have it, build the games again and replace the files.
-- **Mii avatars can look corrupted**, mostly the small Mii pictures at the top of the screen. This is flagged and will be
-  fixed later, not in this version.
-- Memory use in Resort grows slowly during a long session. Restart the game after a few hours.
-- The first visit to a sport can stutter or pause while its shaders are prepared. The next start has them ready.
-- Wii Sports: golf (drive, iron, putt) works in the PC test build, not yet confirmed on a console. Some banners were reported missing before 1.4.
+**Frame rate.** The games aim at 60 FPS. They hold it in most scenes with raised clocks. At stock clocks heavy scenes are expected to
+drop below it: older console logs show Swordplay Showdown needing more than one frame's time. 1.5 takes about 20 % off its busiest thread
+(PC), which may not be enough. 1.6 keeps 1.5's speed work and adds none.
 
 ## Install
 
-Everything happens in the installer's page. There is nothing to install, and your files are not uploaded. You need:
+You need Windows 10 or 11, [Python 3.12](https://www.python.org/downloads/) or newer, 16 GB of memory, 12 GB of free space, your own image
+of the American disc with both games on it (`SP2E01`), and a Switch that runs homebrew.
 
-- Chrome or Edge on a computer with at least 8 GB of memory.
-- your own image of the American disc with both games on it (`SP2E01`), as `.iso`, `.wbfs` or `.nkit.iso`. Other discs have
-  different builds and are refused.
-- a Switch that runs homebrew, with 1.5 GB free on its SD card.
-
-1. Open the [web installer](https://youlax.github.io/sports-collection-nx/install/) and pick your disc image.
-2. Press *Build my games* and pick a folder, or the SD card itself. Keep the tab open until it is done.
-3. Copy the finished `switch` folder to the root of the SD card, if you did not pick the card.
-4. On the Switch, hold **R** while starting any game to open the homebrew menu, then open the launcher. The Album does not
+1. Get the source: the zip of the [latest release](https://github.com/ArcaneTech55/WuhuMotion-NX/releases/latest), or
+   `git clone https://github.com/ArcaneTech55/WuhuMotion-NX`. Put it in a short path without spaces, such as `C:\wuhumotion`.
+2. Drag your disc image onto **`Build-WuhuMotion.cmd`**, or run
+   ```
+   python web/build_pc.py <disc image> <output folder>
+   ```
+   The first run downloads about 1.9 GB of compilers and sources from their own pages and checks them. Nothing is uploaded.
+3. Copy the finished `switch` folder to the root of the SD card. If you already have the games, copy only `wiisports.nro` and
+   `wiisportsresort.nro` to keep your saves and settings.
+4. On the Switch, hold **R** while starting any game to open the homebrew menu, then start the launcher or a game. The Album does not
    give the games enough memory.
 
-The installer makes three programs: `wiisports-launcher.nro`, `wiisports.nro` and `wiisportsresort.nro`.
-
-The games use the Miis saved on your Switch. The first time you start a game it also converts the console's own Mii face and
-hair parts, which takes a few seconds.
-
-## Launcher
-
-| Button | Does |
-|---|---|
-| Left / Right, or touch | Choose a game |
-| A | Play |
-| Y | Music on or off |
-| + | Exit |
-
-The tune is an original one, made for this launcher. To use your own, put `music.mp3` in
-`/switch/wiisports-launcher/`. Your own pictures: pick a cover in the installer.
+The upstream project's [web installer](https://youlax.github.io/sports-collection-nx/install/) needs only a browser, but it builds
+**upstream's version**, without the work described here.
 
 ## Controls
 
-With two or more controllers connected, the game starts with a players menu. It looks like each game's
-own menus, with the title, the sports and the Wii Remote taken from your disc files (nothing of the game
-is in this repository), and the text in the console's own font. L and R change its tab:
-
-- **Players.** Press a button on each controller to put it in the list, then left or right on it to choose
-  what it is: a player, or the Nunchuk of a player who holds the opposite Joy-Con. X (down on a left
-  Joy-Con) takes it off the list. Each card shows the controller in its own colours.
-- **Controls.** The Wii buttons of the controller that pressed last, one set for a left Joy-Con and one for
-  everything else. Pick a row and press A (a stick click on a left Joy-Con), then the button you want.
-  The pointer speed is set here too. Kept in `buttons.cfg` and `controls.cfg` next to the game.
-- **Updates.** The version installed and the newest one; press A to check. A new version is built again
-  with the installer, from your disc.
-
-Press + or - to play. SL and SR are not needed.
-
 | You want | Do this |
 |---|---|
-| Open the players menu again | Hold + for 1.5 s (or press a stick and hold + or - for 1.5 s); your players stay as they were |
+| Recentre pointer and direction | Click the stick |
+| Players, buttons, pointer speed, sensor bar | Hold + for 1.5 s (with one Joy-Con: press a stick, then hold + or - for 1.5 s) |
 | Remote and Nunchuk for one player | In the menu: left or right on the opposite Joy-Con |
 | Another player with one Joy-Con | In the menu: press a button on that Joy-Con |
-| Other buttons | In the menu: Controls |
-| Without the menu (one controller at start) | Press a button to join; the opposite Joy-Con becomes the Nunchuk, SL + SR makes it a player |
-| Re-center the pointer | Click the stick |
-
-The standard buttons:
 
 | Wii Remote | Right Joy-Con | Left Joy-Con |
 |---|---|---|
@@ -204,45 +108,109 @@ The standard buttons:
 | 1 / 2 | X / Y | Up / Left |
 | + / - | + / B | SL / - |
 
-## What changed since the first version
+Hold a Joy-Con like a Wii Remote: rail to the side, top edge to the TV.
 
-- 60 frames a second in most scenes with raised clocks, up from about 20. How it was done is in
-  [the porting guide](docs/PORTING-A-WII-GAME.md#6-speed).
-- Motion is no longer inverted, and one person can hold two Joy-Cons.
-- Fixed: the blank screen in table tennis, the two-player screen, missing and repeating sound, and several crashes.
-- Picture up to 720p, never below the Wii's, and shaders prepared before the game starts.
-- A launcher, an installer that builds the games inside a web page, and builds that need no second disc.
+**Using a sensor bar (experimental).** The camera is in the *bottom* edge of the right Joy-Con. In the menu's Controls tab set *Sensor bar*
+to *above TV* or *below TV*, then **turn the right Joy-Con round** so that its bottom edge faces the TV, buttons still up. Move it about for
+a few seconds until the row says *found*, point at the middle of the screen and click the stick. More in
+[docs/MOTION.md](docs/MOTION.md#the-sensor-bar).
 
-## Make the next Wii port
+`controls.cfg` beside each game takes these settings too:
 
-[docs/PORTING-A-WII-GAME.md](docs/PORTING-A-WII-GAME.md) has the whole method, what went wrong, the tools in this
-repository and a prompt to start another game.
+| Key | Default | |
+|---|---:|---|
+| `pointer_yaw`, `pointer_pitch` | 35, 25 | Degrees from the middle to the edge of the screen |
+| `pointer_ahead` | 16 | Milliseconds the pointer is shown ahead, 0 to 40 |
+| `gyro_zero_drift` | 0 | The system's own drift correction: 0 loose, 1 standard, 2 tight |
+| `sensor_bar` | 0 | 0 off, 1 above the TV, 2 below |
+| `ir_exposure`, `ir_gain`, `ir_light` | 300, 8, 60 | Camera: microseconds, 1 to 16, brightness a light needs |
+
+## Architecture
+
+```
+your disc ─► main.dol ─► translator (PowerPC → C++) ─► clang / lld ─► wiisports.nro, wiisportsresort.nro
+                                                          ▲
+           native runtime: motion, graphics (GX → deko3d), sound, files, menus
+```
+
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) describes the threads, the graphics path and how the changes are applied.
+[docs/PORTING-A-WII-GAME.md](docs/PORTING-A-WII-GAME.md) is upstream's guide to porting another game.
 
 | Folder | What is in it |
 |---|---|
-| `source/` | The port: build script, runtime changes, controllers, address maps |
-| `launcher/` | The launcher and its PC preview |
-| `docs/` | The website, the online installer and the guide |
-| `web/` | How the online installer's parts are made, and the same build on a PC |
+| `source/motion/` | The motion pipeline: filter, timing, pointing, sensor bar, camera. Header-only C++, independent of the games |
+| `source/WiiSports-NX/`, `source/WiiSportsResort-NX/` | Each game's controllers, native routines, address maps and build scripts |
+| `source/tooling/` | Changes to the runtime, by version, and the tools that made them |
+| `tools/motion-lab/` | The Joy-Con and sensor bar test for the Switch |
+| `tools/motion-bench/` | The simulations behind the table above |
+| `launcher/`, `web/`, `docs/install/` | Upstream's launcher, builder and web installer |
 
-## Credits
+## Build steps for developers
+
+```
+python source/build_nx.py tools                  unpack the toolkit (web/build_pc.py does this and fetches the sources)
+python source/build_nx.py sports                 stage, translate, configure, compile Wii Sports
+python source/build_nx.py resort compile         only the last step, after a change to the staged tree
+python source/build_nx.py lab wuhumotion-lab.nro the test program; needs no game files
+python tools/motion-bench/run.py                 the simulations; needs clang++ or g++
+```
+
+`NX_JOBS` sets the number of compilers (default 5; each can need 2.5 GB). The lab also builds with a normal devkitPro installation:
+`python tools/motion-lab/build.py`.
+
+## Limitations
+
+- Joy-Cons and Pro Controller only. Real Wii Remotes are not supported.
+- Without a sensor bar nothing measures where the TV is, so heading drifts slowly. Click the stick to recentre.
+- A Joy-Con with a faulty accelerometer still points wrongly for its first seconds. If WuhuMotion Lab shows an acceleration far from
+  1.000 g at rest, recalibrate it in the console's System Settings.
+- The sensor bar mode is unproven: which light the camera sees, and from how far, has to be tested on hardware.
+- At stock clocks, heavy scenes can run below 60 FPS.
+- Only the American two-game disc `SP2E01` is supported.
+- Baseball can stay on its VS screen until A is pressed a few times (upstream issue).
+
+## Upstream and this fork
+
+| | Who |
+|---|---|
+| Both ports, address maps, the first native controllers | [Alex](https://github.com/Alexgg1014) |
+| Launcher, web installer, players menu, PC builder, versions up to 1.1 | [youla](https://github.com/youlaX) and Alex |
+| Versions 1.2 to 1.5: loading, sound threads, texture ordering, native hot paths, first Kalman drift estimate | this fork |
+| Version 1.6: everything in `source/motion`, sensor bar, WuhuMotion Lab, benchmark | this fork |
+
+The commit history keeps upstream's commits as they were. This fork's work begins after `3b15c81`.
+
+### How this fork was made
+
+The maintainer directed the project, tested it on a real Switch, and helped debug it and review the changes. Most of the code was
+written with AI assistants working to that direction, as parts of upstream were. The maintainer's part:
+
+- **Direction and requirements**: what each version had to fix and in what order, Joy-Cons only, stock clocks as the target, saves
+  and Miis never touched
+- **Testing on a Switch**: playing the builds up to 1.5 and reporting what no PC test showed, such as the crashes in 1.3, the Power
+  Cruising crash, slowdowns and music drifting in Showdown, and the drift, wrong angles and missed fast swings that led to 1.6
+- **Debugging**: finding ways to reproduce faults, for example slicing the same object repeatedly to break Speed Slice, and spotting
+  that the broken Mii portraits were one fault shared by all sports
+- **Design of the 1.6 controls**: orientation kept separate from the pointer, no duplicate filtering, calibration for each Joy-Con,
+  immediate recentring, and the idea of using the right Joy-Con's infrared camera with a sensor bar
+
+## Acknowledgements
 
 | Who | What |
 |---|---|
-| **[Alex](https://github.com/Alexgg1014)** | Original author of both ports |
-| **youla** | Author of this version: launcher, installer, controls, fixes and the 1.1 optimisations |
 | [patchzyy](https://github.com/patchzyy/Wiicompiled) | WiiCompiled, the recompiler |
 | [redluigi323](https://github.com/redluigi323/ResortCompiled) | ResortCompiled |
 | [KawaiiBunga](https://github.com/KawaiiBunga/KartPadNX) | KartPadNX, the Switch toolkit |
 | [Luke Street](https://github.com/encounter/aurora) | Aurora and nod |
-| [ChanseyIsTheBest](https://github.com/ChanseyIsTheBest/renut_nx_ultimate_base) | The porting and optimising guides this work followed |
-| [Guto Recomp](https://github.com/gerisson1996/gow-collection-nx) | The idea of a collection launcher |
-| [ChanseyIsTheBest](https://github.com/ChanseyIsTheBest/renut_nx_ultimate_installer) | The web installers this one is modelled on |
-| Dolphin, devkitPro, deko3d, Nunito | Replacement fonts, toolchain, graphics API, typeface |
+| [switchbrew](https://github.com/switchbrew/libnx), devkitPro, deko3d | libnx, toolchain, graphics API |
+| [WiiBrew](https://wiibrew.org/) | Documentation of the Wii Remote and MotionPlus |
+| [xioTechnologies](https://github.com/xioTechnologies/Fusion), [JibbSmart](https://github.com/JibbSmart/GamepadMotionHelpers) | Filters compared with in the benchmark (not used in the games) |
+| [ChanseyIsTheBest](https://github.com/ChanseyIsTheBest/renut_nx_ultimate_base), [Guto Recomp](https://github.com/gerisson1996/gow-collection-nx) | Guides and ideas upstream built on |
+| Dolphin, Nunito | Replacement fonts, typeface |
 
-Parts of this version were written with Claude.
+## Licence
 
-Licence: GPLv3, as the projects it comes from. See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md).
+GPLv3, as the projects it comes from. See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md).
 
-This is an unofficial fan project, not connected to or approved by Nintendo. Game and console names belong to their owners
-and are used only to say what the software works with.
+This is an unofficial fan project, not connected to or approved by Nintendo. Game and console names belong to their owners and are used
+only to say what the software works with.
