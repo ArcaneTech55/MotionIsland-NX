@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include "motion_fusion.h"
 #include "motion_pointing.h"
+#include "sensor_reader.h"
 
 namespace {
 constexpr float kTau = 6.28318531f, kDegrees = 57.29578f;
@@ -101,7 +102,8 @@ struct Lab {
   void Read() {
     if (!started) return;
     HidSixAxisSensorState states[16];
-    const size_t n = hidGetSixAxisSensorStates(handle, states, 16);
+    const HidNpadSixAxisSensorLifo* list = sensor::ListOf(handle);
+    const size_t n = list == nullptr ? 0 : sensor::Newest(*list, states, 16, last >= 0 ? last : 0);
     bool fresh = false;
     for (size_t i = n; i-- > 0;) {
       const HidSixAxisSensorState& s = states[i];

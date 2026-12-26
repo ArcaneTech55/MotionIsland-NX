@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.9.0"
+VERSION = "2.0.0"
 
 
 def main():

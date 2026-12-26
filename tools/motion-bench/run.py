@@ -59,8 +59,7 @@ def main():
         jobs = [("Orientation: degrees off, over six sports and three hands", pool.submit(cpp, "filters", *objects)),
                 ("Timing and pointing", pool.submit(cpp, "pointing")),
                 ("The pointer in pixels of a 1920x1080 picture", pool.submit(cpp, "pointer")),
-                ("Joy-Cons and players", pool.submit(cpp, "players")),
-                ("The drift remembered from before", pool.submit(cpp, "memory"))]
+                ("Joy-Cons and players", pool.submit(cpp, "players"))]
         parts = [f"## {title}\n{subprocess.run([str(job.result())], capture_output=True, text=True, check=True, env=env, cwd=CACHE).stdout}" for title, job in jobs]
     (HERE / "results.txt").write_text("\n".join(parts), encoding="utf8", newline="\n")
     print("\n".join(parts))
