@@ -1,0 +1,135 @@
+--- a/switch/deko/backend_commands.cpp
++++ b/switch/deko/backend_commands.cpp
+@@ -782,11 +782,15 @@
+       auto *sampler = slot.samplerGroup < state.groups.size()
+                           ? binding(state.groups[slot.samplerGroup], slot.samplerBinding)
+                           : nullptr;
+-      const DkResHandle h =
+-          kartpad_deko_direct_groups()
+-              ? texture_handle(b ? b->nativeView : nullptr, sampler ? sampler->nativeSampler : nullptr)
+-              : texture_handle(b ? find_view(b->view.Get()) : nullptr,
+-                               sampler ? find_sampler(sampler->sampler.Get()) : nullptr);
++      // Each Binding owns the Dawn references for the whole replay, even
++      // after the originating handle is released. Use their native objects
++      // without changing group lifetime accounting or looking up both
++      // handles under the object-map mutex for every sampler of every draw.
++      auto* v = b ? b->nativeView : nullptr;
++      auto* a = sampler ? sampler->nativeSampler : nullptr;
++      if (!v && b && b->view) v = find_view(b->view.Get());
++      if (!a && sampler && sampler->sampler) a = find_sampler(sampler->sampler.Get());
++      const DkResHandle h = texture_handle(v, a);
+       if (state.bindings.texture(cacheStage, slot.slot, h))
+         dkCmdBufBindTextures(R.cmd, stage, slot.slot, &h, 1);
+     } else if (b && b->buffer) {
+@@ -1256,8 +1260,8 @@
+ }
+ void __wrap_wgpuRenderPassEncoderSetPipeline(WGPURenderPassEncoder p, WGPURenderPipeline h) {
+   kd::Lock l(kd::mutex);
+-  auto pipe = kd::required(kd::pipelines, h, __func__);
+-  kd::record_pass(p, [pipe] { kd::state.pipeline = pipe; });
++  auto& pipe = kd::required(kd::pipelines, h, __func__);
++  kd::pass_for(p).commands->emplace_back([pipe] { kd::state.pipeline = pipe; });
+ }
+ void __wrap_wgpuRenderPassEncoderSetBindGroup(WGPURenderPassEncoder p, uint32_t i, WGPUBindGroup h,
+                                               size_t n, const uint32_t *offsets) {
+@@ -1368,6 +1372,50 @@
+ void __wrap_wgpuRenderPassEncoderDraw(WGPURenderPassEncoder p, uint32_t count, uint32_t instances,
+                                       uint32_t first, uint32_t firstInstance) {
+   kd::record_pass_work(p, [=] { kd::draw(false, count, instances, first, 0, firstInstance); });
++}
++// Aurora GX always uses exactly one dynamic offset (group 1) and
++// optionally changes the texture group (2). Capture that state together
++// with its draw. The first capture of each group owns a shared_ptr for
++// the lifetime of the command buffer. Never infer identity across a
++// group destruction, a new pass, or an intervening generic SetBindGroup.
++void sports_gx_draw(WGPURenderPassEncoder p, WGPUBindGroup uniforms, uint32_t offset,
++                    WGPUBindGroup textures, uint32_t count, uint32_t instances, uint32_t first) {
++  kd::Lock lock(kd::mutex);
++  auto& pass = kd::pass_for(p);
++  pass.work = true;
++  const auto capture = [&](uint32_t i, WGPUBindGroup h) -> std::shared_ptr<kd::Group> {
++    if (!h || (pass.lastGroups[i] == h && pass.lastGroupsGeneration[i] == kd::groupGeneration))
++      return {};
++    auto group = kd::required(kd::groups, h, "sports_gx_draw");
++    pass.lastGroups[i] = h;
++    pass.lastGroupsGeneration[i] = kd::groupGeneration;
++    return group;
++  };
++  auto u = capture(1, uniforms);
++  auto t = capture(2, textures);
++  const auto draw = [offset, count, instances, first] {
++    auto& bound = kd::state.groups[1];
++    if (bound.offsets[0] != offset) {
++      bound.offsets[0] = offset;
++      kd::state.dirtyGroups |= 1u << 1;
++    }
++    kd::draw(true, count, instances, first, 0, 0);
++  };
++  if (!u && !t) {
++    pass.commands->emplace_back(draw);
++  } else {
++    pass.commands->emplace_back([u = std::move(u), t = std::move(t), draw] {
++      if (u) {
++        kd::state.groups[1] = {u, {}};
++        kd::state.dirtyGroups |= 1u << 1;
++      }
++      if (t) {
++        kd::state.groups[2] = {t, {}};
++        kd::state.dirtyGroups |= 1u << 2;
++      }
++      draw();
++    });
++  }
+ }
+ void __wrap_wgpuRenderPassEncoderDrawIndexed(WGPURenderPassEncoder p, uint32_t count,
+                                              uint32_t instances, uint32_t first, int32_t base,
+--- a/build/wiicompiled-fpscr/aurora-main/lib/gx/pipeline.cpp
++++ b/build/wiicompiled-fpscr/aurora-main/lib/gx/pipeline.cpp
+@@ -10,6 +10,11 @@
+ #include <mutex>
+ 
+ #include <absl/container/flat_hash_map.h>
++
++#if defined(__SWITCH__)
++extern "C" void sports_gx_draw(WGPURenderPassEncoder, WGPUBindGroup, uint32_t,
++                              WGPUBindGroup, uint32_t, uint32_t, uint32_t);
++#endif
+ 
+ namespace aurora::gx {
+ static Module Log("aurora::gx");
+@@ -100,12 +105,20 @@
+ 
+   // An interpolated presentation slot re-encodes the identical draw with only this range replaced; overriding here avoids copying the whole DrawData per draw per slot.
+   const gfx::Range& uniformRange = uniformRangeOverride != nullptr ? *uniformRangeOverride : data.uniformRange;
++#if defined(__SWITCH__)
++  WGPUBindGroup textures = nullptr;
++#else
+   const std::array offsets{uniformRange.offset};
+   pass.SetBindGroup(1, gfx::g_uniformBindGroup, offsets.size(), offsets.data());
++#endif
+   // Resolved when the draw was recorded; see GXBindGroups.
+   if (data.bindGroups.resolvedTextureBindGroup != nullptr &&
+       data.bindGroups.resolvedTextureBindGroup != state.boundTextureBindGroup) {
++#if defined(__SWITCH__)
++    textures = data.bindGroups.resolvedTextureBindGroup;
++#else
+     wgpuRenderPassEncoderSetBindGroup(pass.Get(), 2, data.bindGroups.resolvedTextureBindGroup, 0, nullptr);
++#endif
+     state.boundTextureBindGroup = data.bindGroups.resolvedTextureBindGroup;
+   }
+   if (data.dstAlpha != UINT32_MAX && data.dstAlpha != state.boundDstAlpha) {
+@@ -118,7 +131,12 @@
+     pass.SetIndexBuffer(gfx::g_indexBuffer, wgpu::IndexFormat::Uint16, 0, wgpu::kWholeSize);
+     state.indexBufferBound = true;
+   }
+-  pass.DrawIndexed(data.indexCount, data.instanceCount,
+-                   static_cast<uint32_t>(data.idxRange.offset / sizeof(uint16_t)));
++  const auto first = static_cast<uint32_t>(data.idxRange.offset / sizeof(uint16_t));
++#if defined(__SWITCH__)
++  sports_gx_draw(pass.Get(), gfx::g_uniformBindGroup.Get(), uniformRange.offset, textures,
++                 data.indexCount, data.instanceCount, first);
++#else
++  pass.DrawIndexed(data.indexCount, data.instanceCount, first);
++#endif
+ }
+ } // namespace aurora::gx
