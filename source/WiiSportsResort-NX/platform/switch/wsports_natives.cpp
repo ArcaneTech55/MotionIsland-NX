@@ -38,6 +38,7 @@ void __wrap_func_80017134(CpuContext* ctx) {
 #include <cstdio>
 
 #include "memory.h"
+#include "resort_hands.h"  // the paddle and the sword follow the tracker
 
 namespace {
 void GuestString(uint32_t addr, char* out, size_t size) {

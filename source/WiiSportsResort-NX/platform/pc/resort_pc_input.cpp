@@ -212,13 +212,14 @@ bool ProcessMotionPlus(uint32_t chan, Sample& s, uint32_t hold, bool nunchuk) {
 
 // The console's CorrectHeading; PC_SETTLE=1 for a sport played facing the TV, button bit 16 is the stick click.
 float g_heading = 0, g_turned = 0; bool g_revising = false; uint32_t g_clicks = 0;
+static bool g_handReset[4];
 void CorrectHeading(uint32_t chan, Sample& s, uint32_t hold) {
   static const bool settle = std::getenv("PC_SETTLE") != nullptr; static uint32_t befores[4]{}; uint32_t& before = befores[chan];
   uint32_t base = 0; const CpuContext* ctx = TryGetCpuContext();
   if (ctx == nullptr || !Memory::TryRead32(ctx->gpr[13] + kMplsWorkPtr, base) || base == 0) return;
   base += chan * kMplsWorkSize;
   float d[9]; std::memcpy(d, &s.mpls[6], sizeof(d)); heading::Rules r;
-  r.recentre = (hold & 0x10000) && !(before & 0x10000); before = hold; g_clicks += r.recentre;
+  r.recentre = (hold & 0x10000) && !(before & 0x10000); before = hold; if (g_handReset[chan]) r.recentre = true, g_handReset[chan] = false; g_clicks += r.recentre;
   r.revise = g_revising = Memory::Read8(base + 0xC9) != 0; r.reviseWeight = ReadFloat(base + 0xEC);
   r.pointing = std::fabs(s.posX) <= 1.1f && std::fabs(s.posY) <= 1.1f; r.pointerHeading = -s.posX * 35.0f * (kTau / 360);
   r.settle = settle; r.busy = hold & 0x2C00;
@@ -407,3 +408,6 @@ PPC_NATIVE_OVERRIDE_VOID(800258E0, WPADGetMplsCalibration_HLE, (uint32_t chan, u
                          (chan, fast, slow));
 extern "C" uint32_t WPADIsDpdEnabled_HLE(uint32_t chan) { return chan < g_players ? 1u : 0u; }
 PPC_NATIVE_OVERRIDE(80023040, WPADIsDpdEnabled_HLE, uint32_t, (uint32_t chan), (chan));
+// Table tennis and Swordplay take our direction, as on the console. Link with --wrap for func_8037D390, func_8037D344 and func_8037BE7C.
+extern "C" void WsportsHandReset(uint32_t chan) { if (chan < 4) g_handReset[chan] = true; }
+#include "resort_hands.h"
