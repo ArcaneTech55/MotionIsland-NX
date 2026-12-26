@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build wuhumotion-lab.nro: the Joy-Con and sensor bar test. No game file is needed.
+"""Build wuhumotion-lab.nro: the Joy-Con test. No game file is needed.
 
     build.py [out.nro]                 with devkitPro (devkitA64, libnx) in %DEVKITPRO% or C:/devkitPro
     build_nx.py lab <out.nro>          with the clang and libraries the game build unpacks (calls this with --kartpad)
@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 
 
 def main():

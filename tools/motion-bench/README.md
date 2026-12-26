@@ -7,7 +7,6 @@ connection: the two libraries it compares with are fetched from their own pages.
 |---|---|
 | `filters.cpp` | Six sports of three minutes, three hands (steady, normal, shaky), four qualities of sensor, two seeds. Every filter gets the same samples |
 | `pointing.cpp` | Samples in radio packets, read once a frame: pointer and direction against the truth at that moment. Slow turns on purpose |
-| `sensor_bar.cpp` | A simulated camera of unknown lens and mounting, a bar, lamps, a drifting gyro |
 
 The hands are models (`sportsim.h`): an arm, a wrist, sway and tremor, gyro noise and drift, accelerometer noise, scale error, offset and
 its 8 g limit. The errors are of the size seen in logs of real Joy-Cons. A model is not a player: read the results as a comparison, not as a promise.

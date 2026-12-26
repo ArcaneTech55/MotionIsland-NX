@@ -57,7 +57,7 @@ def main():
     with ThreadPoolExecutor(4) as pool:
         objects = list(pool.map(c, (CACHE / "Fusion/Fusion").glob("*.c")))
         jobs = [("Orientation: degrees off, over six sports and three hands", pool.submit(cpp, "filters", *objects)),
-                ("Timing and pointing", pool.submit(cpp, "pointing")), ("Sensor bar, simulated camera", pool.submit(cpp, "sensor_bar"))]
+                ("Timing and pointing", pool.submit(cpp, "pointing"))]
         parts = [f"## {title}\n{subprocess.run([str(job.result())], capture_output=True, text=True, check=True, env=env).stdout}" for title, job in jobs]
     (HERE / "results.txt").write_text("\n".join(parts), encoding="utf8", newline="\n")
     print("\n".join(parts))
