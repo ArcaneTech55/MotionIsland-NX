@@ -154,10 +154,13 @@ def adapt_input():
     # Joy-Cons as Wii Remotes instead of KartPadNX's Classic Controllers.
     shutil.copy(ROOT / "platform/switch/wsports_wiimote.cpp", SRC / "wsports_wiimote.cpp")
     # The players menu: its pictures from the player's disc, its drawing, and the update check.
-    for name in ("wsports_menu.h", "wsports_menu_art.cpp", "wsports_menu_ui.cpp", "wsports_update.cpp"):
+    for name in ("kpad_motion.h", "motion_pointer.h", "wsports_menu.h", "wsports_menu_art.cpp", "wsports_menu_ui.cpp", "wsports_update.cpp"):
         shutil.copy(ROOT / "platform/switch" / name, SRC / name)
     # Native sqrt through the link wrap (stage_switch.py fit_link names the symbols).
     shutil.copy(ROOT / "platform/switch/wsports_natives.cpp", SRC / "wsports_natives.cpp")
+    shutil.copy(ROOT / "platform/switch/wsports_exit.cpp", SRC / "wsports_exit.cpp")
+    shutil.copy(ROOT / "platform/switch/wsports_loading.cpp", SRC / "wsports_loading.cpp")
+    shutil.copy(ROOT / "platform/switch/wsports_loading.h", SRC.parent / "include/wsports_loading.h")
     edit("hle/input/wpad.cpp",
          # WPADInfo: dpd, speaker, attach, lowBat, nearempty (u32), then battery and led (u8).
          # Left at zero the game reads an empty battery and warns the player.

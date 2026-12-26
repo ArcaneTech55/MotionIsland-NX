@@ -87,13 +87,13 @@ def fit_link():
     if "jpeg expat" not in text:
         sys.exit("GraphicsLink.cmake: jpeg not found")
     # These guest symbols are Mario Kart's natives; at this game's addresses they are other functions.
-    # This game's own: platform/switch/wsports_natives.cpp (__ieee754_sqrt and sqrt).
+    # This game's own: platform/switch/wsports_natives.cpp and wsports_exit.cpp.
     text, count = re.subn(r"set\(KARTPAD_GUEST_WRAP_SYMBOLS\n.*?\)\n",
-                          "set(KARTPAD_GUEST_WRAP_SYMBOLS func_800D1D7C func_800D1FC8)\n", text, count=1, flags=re.S)
+                          "set(KARTPAD_GUEST_WRAP_SYMBOLS func_800D1D7C func_800D1FC8 func_800B3AD0 func_8015DFA0 func_80115940 func_80115DD0 func_80115E10 func_800BD4A4 func_80101D50)\n", text, count=1, flags=re.S)
     if not count:
         sys.exit("GraphicsLink.cmake: wrap list not found")
     # curl: the players menu looks for a newer version (wsports_update.cpp).
-    path.write_text(text.replace("jpeg expat", "curl expat"), newline="\n")
+    path.write_text(text.replace("jpeg expat", "curl expat").replace('"LINKER:--wrap=exit"\n', '"LINKER:--wrap=exit" "LINKER:--wrap=abort"\n'), newline="\n")
 
 
 def own_sd_folder():

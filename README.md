@@ -30,6 +30,82 @@ yourself with a clock tool such as sys-clk or Horizon OC:
 
 At stock speed the games run, but matches slow down.
 
+## Version 1.5, both games (in testing)
+
+Measured in the PC test build and in simulations; speed, feel, sound and flicker still have to be confirmed on a console.
+
+- **Motion**: the pointer no longer steers the controller's direction (it caused locked paddles and an unwanted pull to the centre).
+  The game now learns each sensor's drift carefully, for the small errors a calibrated Joy-Con really has. Simulated: a paddle held for
+  a minute ends at most 1.7 degrees off instead of 59; slow aiming stays within 0.3 degrees. With a very steady hand, golf and bowling
+  can drift a few degrees more than in 1.4; clicking the stick recentres.
+- **Pointer** is shown 24 ms ahead of the hand (12 ms in 1.4; `pointer_ahead` in `controls.cfg`, 0 = off).
+- **Colours and textures**: a palette or texture changed in place is now always read again, a possible cause of flicker.
+- **Speed**: in Resort's Swordplay Showdown about 20 % less work for the game thread (PC). Whether the heaviest fights now hold 60 FPS at
+  stock clocks is not known.
+- **Sound** is computed on a thread of its own, so a slow frame no longer delays it. If the sound or stability got worse, put
+  `wsports_snd_host 0` in the game's `perf.cfg`: that is the way 1.4 did it.
+
+## Version 1.4, Wii Sports (in testing)
+
+The Resort work of 1.2 to 1.4, moved to this game's own code. Measured in the PC test build; speed, feel and sound still have to be
+confirmed on a console.
+
+- **Motion**: every movement sample reaches the game once and in order (before, about 2 % of the Nunchuk hand's were lost or doubled).
+  The pointer stays centred and is shown 12 ms ahead of the hand (`pointer_ahead` in `controls.cfg`, 0 = off).
+- **Boxing with one Joy-Con**: the resting fist no longer repeats the punches of the other one, and leaning is as strong as with two.
+- **Loading**: big disc reads and saves no longer stop the game (`dvd_async`, 0 = off).
+- **Speed**: up to 5 % less work for the game thread. 60 FPS in every match is still not expected at stock clocks.
+- **Music**: gaps while a sport loads are shorter (longest per load 10-70 ms before, 0-50 ms now, on a slowed PC; `audio_int_tick`, 0 = off).
+- **Mii pictures** wait until they are drawn before their memory is reused.
+- **Shaders**: compiled in advance for all pipelines seen on a console or in the tests, multiplayer and training included.
+- **HOME menu**: Wii Menu ends the game in order, Reset returns to the title.
+
+## Version 1.4, Resort only (in testing)
+
+Measured in the PC test build; speed, feel and sound still have to be confirmed on a console.
+
+- **Speed**: about 7 % less processor work per frame, up to 20 % less on the thread that prepares the graphics. The heaviest scenes
+  (Swordplay with many opponents) are still not expected to hold 60 FPS at stock clocks.
+- **Motion**: slow turns, fast swings and long sessions no longer pull the controller's direction away; the pointer stays centred
+  better and is shown 12 ms ahead of the hand (`pointer_ahead` in `controls.cfg`, 0 = off).
+- **Music** goes on while a sport loads (`audio_int_tick`, 0 = off).
+- **Instructional Video** no longer ends the game (it returns to the title), and leaving the game shuts everything down in order.
+- **After sleep** the game continues where it was instead of replaying the missed time.
+- **Shaders**: 126 more pipelines, and none without its compiled code any more.
+
+## Version 1.3.2, Resort only (in testing)
+
+- Crashes during play fixed (Power Cruising and anything else with splashes, sparks or dust). 1.3 had switched on a shortcut that does not fit this game.
+- The same shortcut made the game wait for the graphics at every effect. That is gone; how much faster Swordplay Showdown gets on a console is not measured yet.
+- A damaged draw no longer ends the game; the reason is written to `last_error.txt`.
+
+## Version 1.3.1, Resort only (in testing)
+
+- 1.3 crashed on the console at its first save, usually while a sport loaded. Fixed; quitting also waits for unfinished saves.
+
+## Version 1.3, Resort only (in testing)
+
+"PC" means checked in the PC test build; speed and feel still have to be confirmed on a console.
+
+- **Speed Slice**: 1.2 compared whole vertex arrays for every cut piece, which slowed matches to 14-36 FPS and still left pieces out.
+  Each array is now uploaded once and compared only if the game wrote to it. PC.
+- **Pauses**: scene changes run their slowest loops natively, saving happens in the background, and 182 more pipelines are included,
+  most of them for Golf, which stood still for about 13 seconds the first time. PC.
+- **Motion**: the heading no longer drifts to one side (Table Tennis), Frisbee throws are read better, the stick recentres.
+- **Game threads** start with the Wii's floating point mode. PC.
+
+## Version 1.2, Resort only (in testing)
+
+Wii Sports stays at 1.1 for now. "PC" means compared side by side with 1.1 in the PC test build; the rest still has to be
+confirmed on a console.
+
+- **Mii pictures** no longer miss glasses, faces or whole heads. The game frees a picture's shapes right after drawing it;
+  that memory is now given back only when the queued drawing has read it (`EGG::ExpHeap::destroy`). PC.
+- **Speed Slice**: pieces and scenery no longer vanish after many cuts. Vertex arrays shared by many pieces go to the GPU
+  once a frame, not once a piece. PC.
+- **Pauses of 1 to 6 seconds** on the first visit to a sport: the shaders recorded on a console are included.
+- **Memory**: command memory that deko3d 0.5.0 lost every frame (about 15 MiB a minute) is used again.
+
 ## Version 1.1 (in testing)
 
 The source for 1.1 is in this repository. The web installer still builds 1.0 until its parts are rebuilt.
@@ -42,6 +118,7 @@ The source for 1.1 is in this repository. The web installer still builds 1.0 unt
   (`dk_pass_l2 0`).
 - Handheld: the games use Nintendo's own 460.8 MHz handheld GPU profile, the one Nintendo gives other games, in place
   of 307.2 MHz. CPU and memory clocks are not touched. Turn it off with `gpu_handheld_460 0` in perf.cfg.
+- perf.cfg `logging 0` (Resort) turns off perf.txt and kartpad-runtime.log.
 
 **Fixed:**
 - Swordplay's Speed Slice no longer closes after about a minute.
@@ -58,7 +135,7 @@ The source for 1.1 is in this repository. The web installer still builds 1.0 unt
   fixed later, not in this version.
 - Memory use in Resort grows slowly during a long session. Restart the game after a few hours.
 - The first visit to a sport can stutter or pause while its shaders are prepared. The next start has them ready.
-- Wii Sports: golf motion is not finished, and some banners can be missing.
+- Wii Sports: golf (drive, iron, putt) works in the PC test build, not yet confirmed on a console. Some banners were reported missing before 1.4.
 
 ## Install
 

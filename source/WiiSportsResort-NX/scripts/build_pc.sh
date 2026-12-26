@@ -67,7 +67,7 @@ if want configure; then
     -DCMAKE_MAKE_PROGRAM="$(m "$T/ninja/ninja.exe")" \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_PROCESSOR=x86_64 \
     -DCMAKE_C_COMPILER="$L/clang.exe" -DCMAKE_CXX_COMPILER="$L/clang++.exe" -DCMAKE_ASM_COMPILER="$L/clang.exe" \
-    -DCMAKE_RC_COMPILER="$L/llvm-rc.exe" "-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -Wl,--wrap=func_80016EE8,--wrap=func_80017134,--wrap=func_8009A6D0,--wrap=func_8009A350,--wrap=func_8009A940,--wrap=func_801C2B68,--wrap=func_801C2E40" \
+    -DCMAKE_RC_COMPILER="$L/llvm-rc.exe" "-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -Wl,--wrap=func_80016EE8,--wrap=func_80017134,--wrap=func_8009A6D0,--wrap=func_8009A350,--wrap=func_8009A940,--wrap=func_801C10A0,--wrap=func_801C2B68,--wrap=func_801C2E40" \
     -DAURORA_DAWN_PROVIDER=package -DAURORA_SDL3_PROVIDER=vendor -DCMAKE_POLICY_DEFAULT_CMP0168=NEW -DAWK:FILEPATH= \
     -DMKW_TRANSLATED_COMPILE_JOBS=8 -DMKW_TRANSLATED_SHARD_MANIFEST="$W/generated/build_shards/shards.cmake" \
     > work/logs/pc-configure.log 2>&1 || { tail -15 work/logs/pc-configure.log | cut -c1-200; exit 1; }

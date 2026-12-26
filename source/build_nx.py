@@ -138,6 +138,11 @@ def stage(g, run, ws, logs):
         print(out, end="")
         if not ok:
             sys.exit(f"{patch.name} did not apply")
+    if g["project"] == "wsr":
+        importlib.import_module("edits_13").apply(ws)
+    if g["project"] == "wsports":
+        importlib.import_module("edits_14_sports").apply(ws)
+    importlib.import_module("edits_15").apply(ws)
     p = wc / "translator/src/Translator.Core/Analysis/GuestNonvolatilePreservationAnalyzer.cs"
     text = p.read_bytes().decode("utf8")
     if text.count("{ 0x801A1F58u, 0x801938FCu }") != 1:
@@ -151,7 +156,9 @@ def stage(g, run, ws, logs):
     e = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1", NUGET_PACKAGES=str(B / "nuget"))
     with open(logs / "translator-build.log", "w") as fh:
         rc = subprocess.run([str(sdk), "build", str(wc / "translator/src/Translator.Cli/Translator.Cli.csproj"), "-c", "Release",
-                             "--nologo", "-v", "quiet"], env=e, stdout=fh, stderr=subprocess.STDOUT, cwd=wc / "translator").returncode
+                             "--nologo", "-v", "quiet",
+                             # An advisory for YamlDotNet, which only reads our own .yml here: shown, not fatal.
+                             "-p:WarningsNotAsErrors=NU1903"], env=e, stdout=fh, stderr=subprocess.STDOUT, cwd=wc / "translator").returncode
     print(f"--- translator build: exit {rc}")
     if rc:
         sys.exit((logs / "translator-build.log").read_text()[-1500:])
@@ -415,6 +422,28 @@ def configure(g, run, ws, logs):
         if order.is_file():
             cmd.append("-DKARTPAD_SECTION_ORDER=" + order.as_posix())
             print("hot-function order:", order.name)
+        # NX_PGO=1 (being proven): what those profiles counted also drives the compiler, for the shards, runtime,
+        # Aurora and renderer, and two source passes run over the shards. Off restores the untouched shards.
+        profile = HERE / "tooling/pgo" / (g["project"] + ".extbin")
+        shards = ws / "private/self-build/translation/build_shards"
+        plain = shards.with_name("build_shards.plain")
+        passed = shards / "passes.txt"
+        if passed.is_file():
+            for f in plain.rglob("shard_*.cpp"):
+                to = shards / f.relative_to(plain)
+                if to.read_bytes() != f.read_bytes():
+                    shutil.copyfile(f, to)
+            passed.unlink()
+        if os.environ.get("NX_PGO") == "1":
+            cmd += ["-DKARTPAD_PGO_PROFILE=" + profile.as_posix(), "-DKARTPAD_PGO_ALL=ON", "-DKARTPAD_PGO_RENDERER=ON"]
+            shutil.rmtree(plain, ignore_errors=True)
+            shutil.copytree(shards, plain)
+            passed.write_text("shard_passes.py ran over these shards", encoding="utf8")
+            subprocess.run([sys.executable, str(HERE / "tooling/shard_passes.py"), str(ws), str(shards), str(order)],
+                           stdout=fh, check=True)
+            print("compiler profile:", profile.name)
+        else:
+            cmd += ["-DKARTPAD_PGO_PROFILE=", "-DKARTPAD_PGO_ALL=OFF", "-DKARTPAD_PGO_RENDERER=OFF"]
         run.run(cmd, progress=lambda line: None, quiet=True)
         aio.LOG = None
     print("CONFIGURE_OK")
