@@ -4,6 +4,24 @@ Versions 1.2 and later are this fork's. 1.1 and 1.0 are upstream's ([Sports Coll
 "PC" and "simulated" mean measured in the PC test build or in simulation. Unless a line says otherwise, nothing after 1.1 has been
 confirmed by measurements on a console.
 
+## Version 1.7, both games
+
+Measured in simulations and in the PC test build; feel still has to be confirmed on a console.
+
+- **Table Tennis and Swordplay**: paddle and sword take the Joy-Con's real angle. Since 1.0 the game had worked out an angle of its own for
+  them, corrected by a sensor bar that was only pretended: it turned them back towards level, limited the wrist and got worse after
+  swings. Measured in the running game: 14 degrees off on average and up to 68 before, 0 now
+- **Recentring**: a sport can only change what is forward when A or B was pressed just before. Bowling used to do it by itself. The Down
+  button and "hold at the TV, press A and B" recentre the hand completely
+- **Drift** is measured only while a Joy-Con lies still by our own test and the system's. Nothing is learnt in the hand any more, and
+  gravity no longer changes heading or drift. The cost: more heading drift for a Joy-Con that is never put down (simulated 9.2 degrees
+  after three minutes instead of 6.7)
+- The system's own drift correction is back to its standard mode (`gyro_zero_drift`), as it was up to 1.5
+- **Pointer** is shown 25 ms ahead (16 in 1.6; `pointer_ahead`)
+- **Several players**: tested that players do not influence each other, wherever they stand
+- **Removed**: the sensor bar mode of 1.6. On a real Switch it lagged. The settings `sensor_bar`, `bar_*` and `ir_*` are ignored
+- WuhuMotion Lab shows whether a Joy-Con counts as lying still; its camera page is gone
+
 ## Version 1.6, both games: WuhuMotion NX
 
 **Motion**

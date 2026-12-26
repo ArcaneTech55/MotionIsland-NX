@@ -22,7 +22,6 @@ that stop when the text they expect is not there.
 | Sound | Mixes the game's sound; a slow frame does not delay it (`wsports_snd_host`) |
 | Disc and saves | File access without stopping the game (`dvd_async`) |
 | Sensors | Reads all six-axis sensors every 4 ms into ring buffers |
-| Infrared | Only with a sensor bar chosen: runs the camera |
 
 The Switch leaves three cores to an application, so the threads are placed by hand.
 
@@ -32,15 +31,15 @@ and palettes are recorded in order with the changes the game makes to them in me
 **Native routines.** Functions that take the most time are rewritten in C++/NEON and linked over the translated ones
 (`-Wl,--wrap`). Each was compared with the translated version on random input (10,000 to 60,000 calls) and had to give identical results.
 
-**Leaving.** `kartpad_sensors_stop` ends the sensor and camera threads before the system services close.
+**Leaving.** `kartpad_sensors_stop` ends the sensor thread before the system services close.
 
 ## Performance work so far
 
 Measured in the PC test build with the same thread layout, in million cycles per frame of the game thread:
 
-| | 1.4 | 1.5 and 1.6 |
+| | 1.4 | 1.5 to 1.7 |
 |---|---:|---:|
 | Resort, Swordplay Showdown | 9.27 | 7.43 (−20 %) |
 
 Budget at the Switch's stock 1020 MHz: 17.0 M cycles per frame. The ARM cores need more cycles than a PC for the same work: older console
-logs show 18 to 28 M in heavy scenes. No recording of 1.5 or 1.6 on a console exists yet.
+logs show 18 to 28 M in heavy scenes. No recording of 1.5 or later on a console exists yet.

@@ -14,22 +14,36 @@ Joy-Con ──radio, 3 samples per 15 ms──► HID service
    │                ▼                                     ▼                          ▼
    │        motion_pointing.h                      motion_pose.h                 KPAD samples
    │        ray through the screen                 MotionPlus direction          acceleration, rates
-   │                ▲
-   └─infrared─► joycon_ir.h ─► sensor_bar.h ─► moves the pointer's centre, slowly
+   │                                                      │
+   │                                               resort_hands.h: the same direction for paddle and sword
 ```
 
-## What was wrong
+## What was wrong before 1.6
 
 Found in the code and in logs recorded on the console with earlier versions:
 
 1. **Joy-Con accelerometers are not perfect.** One of the logged Joy-Cons reads 0.8 to 3.5 g lying still, another 0.90 g. Every version so
    far took the reading for the truth, so "down" was wrong by degrees, and with it the axis every turn was measured about.
 2. **Two drift corrections ran one after the other.** The system's own (`Standard` by default) can take a slow turn for drift before the
-   game sees it. Now it is set to `Loose` and only one correction decides. What each mode does is not documented; see
+   game sees it. 1.6 set it to `Loose`, 1.7 is back at `Standard`, because it no longer learns drift in the hand itself. What each mode does is not documented; see
    [HARDWARE-TESTS.md](HARDWARE-TESTS.md).
 3. **Samples were treated as if they were new.** They arrive in packets, up to 15 ms old, with another age in every frame. In a fast cut
    that is several degrees, and while aiming it is jitter that no filter can remove without adding lag.
 4. **Slow turns were learnt as drift**, up to about 1 °/s.
+
+## What was still wrong in 1.6
+
+All tests up to 1.6 looked at what these files hand to the game. In Table Tennis and Swordplay the game does not use it. Its hand class
+(`8037C7F4` in the American version) adds up the rotation rates itself and corrects the sum every frame: a little towards gravity, and 3 %
+towards where the pointer says the remote is, *with the roll of the two infrared lights*. A Joy-Con has no such lights. The port reported a
+pair that is always level, so the game kept turning the paddle back to level, and past 90 degrees over to the other side. Swordplay also
+pulls a fast sword towards a neutral pose.
+
+A Joy-Con rolled 76 degrees showed a paddle at 36. After swings the error stayed at 13 to 56 degrees for seconds.
+
+`resort_hands.h` runs after the game's own update and replaces that direction with ours, for each hand and each fresh sample. Speeds,
+swing detection and everything else stay the game's. The other sports read our direction directly (Basketball, Canoeing, Archery, Frisbee,
+Bowling), or add up the rates correctly and start afresh at each stroke (Golf).
 
 ## Which filter
 
@@ -43,7 +57,8 @@ Compared in `tools/motion-bench` on simulated hands in six sports with the error
 | xioTechnologies Fusion | 3.0° | 37.7° | 33.7° |
 | GamepadMotionHelpers | 3.9° | 9.5° | 33.2° |
 | Version 1.5 | 3.1° | 20.6° | 7.9° |
-| **Version 1.6** | **2.1°** | **3.7°** | **6.7°** |
+| Version 1.6 | 2.1° | 3.7° | 6.7° |
+| **Version 1.7** | **2.1°** | **3.7°** | **9.2°** |
 
 The libraries ran with default settings close to them, not tuned for these movements, so this is a reason for a choice and not a verdict
 on them. The system's own fusion cannot be simulated. WuhuMotion Lab shows and records it beside ours.
@@ -56,11 +71,21 @@ on them. The system's own fusion cannot be simulated. WuhuMotion Lab shows and r
 - A hand cannot keep accelerating: over time its velocity stays small. That turns the accelerometer into a gravity reference **during**
   movement. The faster the hand turns, the less it counts.
 - An accelerometer at its limit (8 g) says little, and is trusted accordingly.
-- This reference may not touch the heading, which gravity cannot show.
+- This reference may not touch the heading, nor the gyro's drift. Gravity cannot show the first, and a hand can imitate the second.
 - `Solve` collects calm moments in different poses and solves gravity and offset directly. It is for badly calibrated sensors.
 
-`Rest` learns drift from a controller that lies still, and from a hand that only holds it. A rate counts as drift when it stays the same
-*in the controller's own axes* while the hand changes its pose, or when it is too slow or goes on too long to be aiming.
+`Rest` measures drift, and only when the Joy-Con lies still: for 1.5 s the rate is below 5 °/s, hardly noisy, does not sway, gravity does not
+tilt by 0.13 degrees, and the system agrees (`hidIsSixAxisSensorAtRest`). Simulated hands, however steady, never passed in ten minutes for
+each case; on a table it takes 1.5 s and is right to 0.013 °/s.
+
+## Players
+
+Everything here exists once per Joy-Con: filter, drift, sample clock, pointer, direction. Nothing is shared, and nothing refers to the
+console or to the TV except the direction the player confirmed with a stick click. So it does not matter where the console stands or
+whether a player stands beside the TV. In the test four players with different movements, drift and directions of up to 52 degrees to the side
+get bit for bit the same data as alone and in the middle.
+
+A sport may set "forward" itself, but only within half a second of a press of A or B, and only within 46 degrees of the known direction.
 
 ## Time
 
@@ -74,22 +99,7 @@ The pointer is where a ray from the controller meets the screen's plane (`tan`, 
 any grip and at once. `Steady` calms tremor below about a tenth of a degree and lets go as soon as the hand moves. The controller's own
 orientation is never changed by the pointer, so a paddle cannot lock at the edge of the screen.
 
-## The sensor bar
+**Ahead of the screen.** The pointer is drawn 25 ms ahead of the hand, since a TV shows the picture late. With 33 to 67 ms of delay this
+is nearer to the hand than 16 ms was; more than that starts to overshoot when the hand stops.
 
-**Experimental, and not yet tried on hardware.** The right Joy-Con has an infrared camera, a sensor bar is two groups of infrared lights.
-
-- **Grip.** The camera looks out of the bottom edge. In the normal grip that is towards the player, so for this mode the Joy-Con is turned
-  round. Motion, pointer and stick turn with it.
-- **Finding the bar.** The system's clustering processor returns up to 16 bright spots per picture. Two that are level in the room (by the
-  gyro's attitude), about equally bright and still for a third of a second are the bar. Lamps and reflections fail one of these.
-- **The lens.** Field of view and mounting are not documented. A light that stands still moves in the picture exactly as the gyro says the
-  hand turned; a least-squares fit of the two gives scale, rotation and mirroring in a few seconds. It is kept in `ir_camera.cfg`.
-- **What it corrects.** Only the pointer's centre, with a half-second time constant. The gyro steers. When the bar goes out of view nothing
-  jumps; the pointer simply drifts as it does without a bar.
-- **Calibration.** Point at the middle of the screen and click the stick: the bar's position relative to it is saved.
-
-In simulation (camera with 45 to 75° of view, mirrored or turned, one or two lamps in the room, 1 °/s of gyro drift) the pointer stays 1.3
-to 2.3° from the truth on average and at most 4.5°. Without the bar in view the same drift costs 10° in ten seconds.
-
-**Unknown until tested:** whether the camera's filter lets a sensor bar's light (about 940 nm) through strongly enough, at what distance,
-the picture rate and delay, and whether reading it disturbs the radio with several players.
+There was a sensor bar mode in 1.6, with the right Joy-Con's infrared camera. It lagged on a real Switch and was removed.
