@@ -4,6 +4,7 @@
     build_nx.py tools                      unpack the KartPadNX tools and toolkit, fetch devkitPro's files
     build_nx.py <sports|resort> [step]     stage, translate, configure, compile: from that step to the end
     build_nx.py launcher <assets> <nro>    the launcher (no game code in it)
+    build_nx.py lab <nro>                  WuhuMotion Lab, the Joy-Con and sensor bar test (no game code in it)
 
 Same steps and options as the projects' scripts/build_switch.sh, without Git Bash, an installed
 devkitPro or a Mario Kart disc (rekey_saved.py uses the saved address map). The output holds
@@ -476,6 +477,10 @@ def main():
     if len(sys.argv) == 4 and sys.argv[1] == "launcher":
         run = aio.Runner(make_tools(), B / "ws-wsports")
         return subprocess.run([sys.executable, str(TOP / "launcher/build_launcher.py"), "build", str(run.t.dkp), *sys.argv[2:]],
+                              env=run.env, check=True)
+    if len(sys.argv) == 3 and sys.argv[1] == "lab":
+        run = aio.Runner(make_tools(), B / "ws-wsports")
+        return subprocess.run([sys.executable, str(TOP / "tools/motion-lab/build.py"), "--kartpad", str(B / "tools"), sys.argv[2]],
                               env=run.env, check=True)
     if len(sys.argv) < 2 or (sys.argv[1] != "tools" and sys.argv[1] not in GAMES):
         sys.exit(__doc__)
