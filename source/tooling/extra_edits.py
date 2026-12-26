@@ -994,6 +994,13 @@ print("Mii parts from the console")
 import runpy  # noqa: E402
 sys.argv = [str(Path(__file__).with_name("edits_11.py")), str(WS)]
 runpy.run_path(sys.argv[0], run_name="__main__")
+# Version 1.2 (see edits_12.py).
+sys.argv = [str(Path(__file__).with_name("edits_12.py")), str(WS)]
+runpy.run_path(sys.argv[0], run_name="__main__")
+# Cheaper pixel shaders (see edits_tev.py): Resort from 1.2, Wii Sports from 1.4. The seeds in <game>/deko are compiled from these texts.
+if WS.name.startswith(("ws-wsr", "ws-wsports")):
+    sys.argv = [str(Path(__file__).with_name("edits_tev.py")), str(WS / "build/wiicompiled-fpscr/aurora-main/lib")]
+    runpy.run_path(sys.argv[0], run_name="__main__")
 
 # ---- 1.1: Nintendo's 460.8 MHz handheld GPU profile (the user's choice, 2026-12-15) -----------------------------
 # apm configuration 0x92220008 is one of the console's own handheld modes (CPU 1020, GPU 460.8, memory 1331.2 MHz),
