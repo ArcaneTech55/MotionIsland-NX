@@ -15,3 +15,5 @@ Recorded 2026-12-15 on an original Switch, Alex's own play of both games.
 
 Extended 2026-12-23 for 1.4: the same console's pipelines of 2026-12-23 and those of the PC test runs. The shader texts changed with
 `tooling/edits_tev.py`, so every shader was compiled again with `tooling/shaderc`: 1800 stages, none without compiled code.
+
+Extended 2026-12-26 for 1.8: what the same console had compiled itself while playing 1.4 to 1.7.

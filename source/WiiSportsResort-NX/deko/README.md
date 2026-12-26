@@ -17,3 +17,5 @@ Extended 2026-12-23 for 1.4: the same console's cache of 2026-12-22 and the pipe
 known shader text compiled again by `source/tooling/shaderc` (the console's own translator and compiler). The 1.3.2 set
 held 54 stage records whose shader had no compiled code; the console ignores such a record and compiles the shader when
 it is first drawn. `pack-dksh` now refuses them.
+
+Extended 2026-12-26 for 1.8: what the same console had compiled itself while playing 1.4 to 1.7.
