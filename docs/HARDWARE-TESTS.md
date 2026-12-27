@@ -15,6 +15,10 @@ Results and recordings go to `/switch/wuhumotion-lab`. They hold sensor values o
 
 ## In the games
 
+- [ ] **New in 2.1, Speed Slice**: do the cars behind the fountain keep their colour and their windows for a whole match?
+- [ ] **New in 2.1, Island Flyover**: fly through the tunnel in the volcano. Is the upper left quarter of the picture as bright as the rest?
+- [ ] **New in 2.1, Swordplay and Table Tennis**: does the direction hold through hard swings with the thumb on the stick? Does Down with a calm hand
+      still set the sword straight?
 - [ ] **New in 2.0, freezes**: play for an hour, also some metres away or with a hand over the Joy-Con, so that packets are lost. Does the game
       still freeze or stop? If it does, please send `last_error.txt` and the crash report. `motion.txt`, written when you leave, says how many
       reports were lost

@@ -4,6 +4,28 @@ Versions 1.2 and later are this fork's. 1.1 and 1.0 are upstream's ([Sports Coll
 "PC" and "simulated" mean measured in the PC test build or in simulation. Unless a line says otherwise, nothing after 1.1 has been
 confirmed by measurements on a console.
 
+## Version 2.1, both games
+
+From one player's 16 minutes of Resort on a console: a recording of the sensors and the renderer, and screenshots of the faults. All three faults
+below were reproduced on a PC and are gone there; the console still has to confirm it.
+
+- **Swordplay, Speed Slice: the parked cars changed colour and lost their windows** from one moment to the next. The game picks a texture matrix by
+  writing the register itself, right after telling Nintendo's library another one. The library only makes a note and writes it with the next draw it
+  starts; the port wrote it at once and so undid the game's choice, and the cars were painted with whatever matrix the draw before had left.
+  Before, none of 436 recorded choices was the right one; now all are. The port keeps the library's order everywhere, in both games
+- **Island Flyover: a dark blue upper left quarter** in tunnels and other dark places. For its distance blur the game writes into the alpha channel by
+  switching the picture's format from RGBA6 to RGB8 for one draw, where the same bits are the end of blue. The port took them for blue. They now go to
+  alpha, which the blur then reads, as on the Wii
+- **Swordplay and Table Tennis: the direction jumped in the middle of a cut.** Down on the stick sets the sword straight, and the thumb lies on the
+  stick. In the recording Down came twice at over 1000 degrees a second; one of them turned forward by 98 degrees until the next Down six seconds
+  later. Down no longer counts while the hand turns faster than 300 degrees a second or did 0.2 seconds ago. The player's own recentrings all came
+  under 180
+- In that recording the gyro itself did not drift: no jump of the direction without a button, 0 pictures with draws left out, no crash. No radio
+  packet was lost either (the reports missing in `motion.txt` are the seconds in which the whole game was paused), so the cure of 2.0 for hangs
+  is still not confirmed on a console
+- The shaders and pipelines the corrected draws need are shipped, so nothing has to be compiled on the console the first time
+- `perf.cfg` `logging 1` also records the sensors' reports, draws that were left out and pictures that differ from both neighbours
+
 ## Version 2.0, both games
 
 The stall is reproduced and its cure is tested, on a PC; that it was behind the hangs on the console still has to be confirmed there.

@@ -100,6 +100,7 @@ whether a player stands beside the TV. In the test four players with different m
 get bit for bit the same data as alone and in the middle.
 
 A sport may set "forward" itself, but only within half a second of a press of A or B, and only within 46 degrees of the known direction.
+In Swordplay and Table Tennis Down on the stick sets it as well, unless the hand is in a swing (`heading::Swing`): there the thumb has slipped.
 
 ## Time
 
