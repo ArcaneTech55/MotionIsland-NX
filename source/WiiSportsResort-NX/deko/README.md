@@ -19,3 +19,6 @@ held 54 stage records whose shader had no compiled code; the console ignores suc
 it is first drawn. `pack-dksh` now refuses them.
 
 Extended 2026-12-26 for 1.8: what the same console had compiled itself while playing 1.4 to 1.7.
+
+Extended 2026-12-27 for 2.1: the shaders and pipelines of the draws corrected by `tooling/edits_22.py`, from the PC test runs and compiled with
+`tooling/shaderc`, and what the same console had compiled itself. Every shader the shipped pipelines name is in the set.

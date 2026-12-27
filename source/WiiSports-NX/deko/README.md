@@ -17,3 +17,6 @@ Extended 2026-12-23 for 1.4: the same console's pipelines of 2026-12-23 and thos
 `tooling/edits_tev.py`, so every shader was compiled again with `tooling/shaderc`: 1800 stages, none without compiled code.
 
 Extended 2026-12-26 for 1.8: what the same console had compiled itself while playing 1.4 to 1.7.
+
+Extended 2026-12-27 for 2.1: the shaders and pipelines of the draws corrected by `tooling/edits_22.py`, from the PC test runs and compiled with
+`tooling/shaderc`. Every shader the shipped pipelines name is in the set.
