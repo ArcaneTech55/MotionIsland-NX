@@ -213,7 +213,9 @@ bool ProcessMotionPlus(uint32_t chan, Sample& s, uint32_t hold, bool nunchuk) {
 // The console's CorrectHeading; PC_SETTLE=1 for a sport played facing the TV, button bit 16 is the stick click.
 float g_heading = 0, g_turned = 0; bool g_revising = false; uint32_t g_clicks = 0;
 static bool g_handReset[4];
+static heading::Swing g_swings[4];
 void CorrectHeading(uint32_t chan, Sample& s, uint32_t hold) {
+  g_swings[chan].Update({s.gyro.x, s.gyro.y, s.gyro.z}, s.dt);  // rad/s
   static const bool settle = std::getenv("PC_SETTLE") != nullptr; static uint32_t befores[4]{}; uint32_t& before = befores[chan];
   uint32_t base = 0; const CpuContext* ctx = TryGetCpuContext();
   if (ctx == nullptr || !Memory::TryRead32(ctx->gpr[13] + kMplsWorkPtr, base) || base == 0) return;
@@ -410,4 +412,5 @@ extern "C" uint32_t WPADIsDpdEnabled_HLE(uint32_t chan) { return chan < g_player
 PPC_NATIVE_OVERRIDE(80023040, WPADIsDpdEnabled_HLE, uint32_t, (uint32_t chan), (chan));
 // Table tennis and Swordplay take our direction, as on the console. Link with --wrap for func_8037D390, func_8037D344 and func_8037BE7C.
 extern "C" void WsportsHandReset(uint32_t chan) { if (chan < 4) g_handReset[chan] = true; }
+extern "C" bool WsportsHandSwings(uint32_t chan) { return chan < 4 && g_swings[chan].Now(); }
 #include "resort_hands.h"

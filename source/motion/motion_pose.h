@@ -47,6 +47,17 @@ inline std::array<float, 9> Axes(fusion::Quat q) {
   return {-x.x, x.z, x.y, -y.x, y.z, y.y, -z.x, z.z, z.y};
 }
 
+// Is the hand in a swing? The thumb lies on the stick, and a cut pushes it: in a player's recording two of the four times
+// Down came in Speed Slice the hand was turning at over 1000 degrees a second, every recentring the player meant came
+// under 180. One of those cuts turned forward by 98 degrees, and it stayed 26 off through the next two sports.
+struct Swing {
+  static constexpr float kFast = 5.2f;   // rad/s, 300 degrees a second
+  static constexpr float kAfter = 0.2f;  // s: a cut begins and ends slower than that
+  float left = 0;
+  void Update(fusion::V3 rate, float dt) { left = fusion::Norm(rate) > kFast ? kAfter : std::max(left - dt, 0.0f); }
+  bool Now() const { return left > 0; }
+};
+
 struct Pose {
   std::array<float, 9> previous{};
   float offset = 0;

@@ -77,6 +77,7 @@ void __real_func_8037D390(CpuContext* ctx);  // the samples of all four hands
 void __real_func_8037D344(CpuContext* ctx);  // Down pressed? For all four
 void __real_func_8037BE7C(CpuContext* ctx);  // sets one hand straight at the start of a match
 void WsportsHandReset(uint32_t chan);        // the player says that the hand points at the TV
+bool WsportsHandSwings(uint32_t chan);       // then it does not (heading::Swing)
 
 static uint32_t HandController(CpuContext* ctx, uint32_t hand) {
   uint32_t gpr[13];
@@ -103,22 +104,30 @@ void __wrap_func_8037D390(CpuContext* ctx) {
 }
 void __wrap_func_8037D344(CpuContext* ctx) {
   const uint32_t all = ctx->gpr[3];
+  uint32_t swung[4]{};  // controllers whose Down is a thumb slipping in a cut: the game does not get to see it here
   for (uint32_t i = 0; hands::Good(all, 24) && i < 4; ++i) {
     const uint32_t hand = Memory::Read32(all + 8 + i * 4);
     if (!hands::Good(hand, hands::kFresh + 4) || Memory::Read32(hand + hands::kInUse) == 0) continue;
     const uint32_t controller = HandController(ctx, hand), motion = HandMotion(controller);
     if (!hands::Good(motion, 12) || !(Memory::Read32(controller + hands::kTrigger) & hands::kDown)) continue;
+    if (WsportsHandSwings(Memory::Read32(motion + hands::kChannel))) {
+      Memory::Write32(controller + hands::kTrigger, Memory::Read32(controller + hands::kTrigger) & ~hands::kDown);
+      swung[i] = controller;
+      continue;
+    }
     hands::ForgetLights(hand);
     WsportsHandReset(Memory::Read32(motion + hands::kChannel));
   }
   __real_func_8037D344(ctx);
+  for (const uint32_t controller : swung)
+    if (controller != 0) Memory::Write32(controller + hands::kTrigger, Memory::Read32(controller + hands::kTrigger) | hands::kDown);
 }
 void __wrap_func_8037BE7C(CpuContext* ctx) {
   const uint32_t hand = ctx->gpr[3];
   if (hands::Good(hand, hands::kFresh + 4)) {
     const uint32_t motion = HandMotion(HandController(ctx, hand));
     hands::ForgetLights(hand);
-    if (hands::Good(motion, 12)) WsportsHandReset(Memory::Read32(motion + hands::kChannel));
+    if (hands::Good(motion, 12) && !WsportsHandSwings(Memory::Read32(motion + hands::kChannel))) WsportsHandReset(Memory::Read32(motion + hands::kChannel));
   }
   __real_func_8037BE7C(ctx);
 }

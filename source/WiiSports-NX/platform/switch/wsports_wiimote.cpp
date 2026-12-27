@@ -43,6 +43,7 @@ extern "C" int64_t WsportsMsSinceDiscLoad();
 extern "C" void kartpad_fatal(const char* what, void* from) __attribute__((weak));  // main_switch.cpp
 extern "C" void kartpad_note_error(const char* text) __attribute__((weak));
 extern "C" char __start__;
+extern "C" int kartpad_perf_int(const char* key, int fallback) __attribute__((weak));
 extern "C" void kartpad_sync_clang_tls(void);  // clang_tls_switch.c: first thing on every thread made with threadCreate
 
 namespace {
@@ -221,6 +222,7 @@ struct SensorRing {
   fusion::SampleClock clock;
   pointing::SampleAge age;
   u64 total = 0, lost = 0;  // reports ever kept; numbers never seen
+  u64 logged = 0;           // of total
   std::array<Report, kReports> ring{};
 };
 SensorRing g_rings[kChannels][2];  // remote, Nunchuk
@@ -270,13 +272,43 @@ void PumpRing(SensorRing& r) {
   if (fresh) r.age.Arrived(Now());
 }
 
+// perf.cfg `logging 1`: every report as the Joy-Con gave it, to replay a player's own hands on a PC. Copied under the lock,
+// written without it. Per report: its number (last 4 hex digits), then gyro (turns/s) and acceleration (g), 1/65536 each.
+void LogReports() {
+  constexpr u64 kBatch = 20;
+  static Report batch[kBatch];
+  static char text[kBatch * 44 + 64];
+  for (uint32_t chan = 0; chan < kChannels; ++chan) {
+    for (int which = 0; which < 2; ++which) {
+      SensorRing& r = g_rings[chan][which];
+      mutexLock(&g_ringLock);
+      if (r.logged + kReports < r.total || r.logged > r.total) r.logged = r.total;
+      const bool full = r.on && r.total - r.logged >= kBatch;
+      for (u64 i = 0; full && i < kBatch; ++i) batch[i] = r.ring[(r.logged + i) % kReports];
+      if (full) r.logged += kBatch;
+      mutexUnlock(&g_ringLock);
+      if (!full) continue;
+      int at = std::snprintf(text, sizeof(text), "[raw] %u%c", chan, which ? 'n' : 'r');
+      for (const Report& one : batch) {
+        const HidSixAxisSensorState& s = one.state;
+        at += std::snprintf(text + at, sizeof(text) - at, " %04x", static_cast<unsigned>(s.sampling_number & 0xFFFF));
+        for (const float v : {s.angular_velocity.x, s.angular_velocity.y, s.angular_velocity.z, s.acceleration.x, s.acceleration.y, s.acceleration.z})
+          at += std::snprintf(text + at, sizeof(text) - at, "%06x",
+                              static_cast<unsigned>(std::lround(std::clamp(v, -120.0f, 120.0f) * 65536.0f)) & 0xFFFFFF);
+      }
+      std::fprintf(stderr, "%s\n", text);
+    }
+  }
+}
 void SensorMain(void*) {
   kartpad_sync_clang_tls();
+  const bool log = kartpad_perf_int && kartpad_perf_int("logging", 0) != 0;
   while (SleepUnlessStopping(4'000'000)) {
     mutexLock(&g_ringLock);
     for (auto& channel : g_rings)
       for (SensorRing& r : channel) PumpRing(r);
     mutexUnlock(&g_ringLock);
+    if (log) LogReports();
   }
 }
 
