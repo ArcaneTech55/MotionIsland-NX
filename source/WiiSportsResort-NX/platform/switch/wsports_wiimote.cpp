@@ -97,7 +97,8 @@ struct Settings {
   bool leftTurn = false;  // test: the old half turn on a left Joy-Con
   float accSign[3] = {-1, 1, 1};
   float accClamp = 3.4f;  // the remote's sensor saturates around here
-  float pointerYaw = 35.0f, pointerPitch = 25.0f;  // degrees from centre to screen edge
+  // Degrees from the centre to the screen's edge. 35 and 25 up to 2.1, twice what aiming a Wii Remote at a TV takes.
+  float pointerYaw = 20.0f, pointerPitch = 14.0f;
   bool recordMotion = false;  // test: write every sample to wsports_motion.bin
   int gpuHandheld = 0;  // the menu's Console tab: 0 the game's default (1.1: 460), or 307, 384 or 460 MHz handheld
   int cpuMhz = 0;  // the same tab: 0 the system's, 1224 or 1428 MHz
@@ -400,6 +401,7 @@ struct Channel {
   Sample last;  // newest sample made, repeated while no sensor report comes
   float lastHeading = 0, turnedBy = 0;  // radians since the last log line
   bool recentre = false, recentrePointer = false;
+  pointing::Press press;
   bool handReset = false;  // the player set the paddle or the sword straight (resort_hands.h)
   heading::Swing swing;
   u64 pressedAt = 0;       // A or B: only then may the game say where forward is
@@ -411,6 +413,10 @@ struct Channel {
   u64 workTicks = 0, worstTicks = 0;
 };
 std::array<Channel, kChannels> g_channels;
+fusion::Learnt g_learnt;  // of every controller
+uint32_t KindOf(u32 style, bool left) {
+  return style & HidNpadStyleTag_NpadHandheld ? 3 : style & HidNpadStyleTag_NpadFullKey ? 2 : left ? 0 : 1;
+}
 
 fusion::V3 InHand(const HidVector& v) { return {v.x, v.y, v.z}; }
 HidVector Hid(fusion::V3 v) { return {v.x, v.y, v.z}; }
@@ -476,6 +482,8 @@ void AttachSensors(Channel& c, uint32_t chan, u32 style, u32 sides) {
   const bool hadController = c.hasRemote, wasLeft = c.remoteIsLeft;
   const u32 before = c.style;
   const bool menu = c.assignment != g_assignment;
+  if (c.hasRemote) g_learnt.Keep(c.remote.player_number, KindOf(before, wasLeft), c.tracker);
+  if (c.hasNunchuk) g_learnt.Keep(c.nunchuk.player_number, KindOf(before, !wasLeft), c.otherHand);
   StopSensors(c);
   c.style = style;
   c.sides = sides;
@@ -524,6 +532,7 @@ void AttachSensors(Channel& c, uint32_t chan, u32 style, u32 sides) {
   c.moved = false;
   c.seenNunchuk = 0;
   c.otherHand = {};
+  if (c.hasNunchuk) g_learnt.Give(c.nunchuk.player_number, KindOf(style, !c.remoteIsLeft), c.otherHand);
   c.prevNunchuk = {0, -1, 0};
   c.partner = {};
   // The same Joy-Con in the same hand: its Nunchuk came or went, or the system gave it another number. Then the
@@ -536,6 +545,8 @@ void AttachSensors(Channel& c, uint32_t chan, u32 style, u32 sides) {
     // previous assignment may be delivered to this player's next read.
     c.posX = c.posY = 0;
     c.tracker = {};
+    if (c.hasRemote) g_learnt.Give(c.remote.player_number, KindOf(style, c.remoteIsLeft), c.tracker);
+    c.press = {};
     c.pointer = {};
     c.recentrePointer = c.handReset = false;
     c.motion = {};
@@ -859,7 +870,7 @@ u64 g_autoMenuUntil = 0, g_autoMenuChecked = 0;
 constexpr int kRowSpeedX = kWiiButtonCount, kRowSpeedY = kWiiButtonCount + 1, kRowDefaults = kWiiButtonCount + 2;
 constexpr int kControlRows = kWiiButtonCount + 3;
 static_assert(kControlRows <= kWsportsMenuRows);
-constexpr float kDefaultYaw = 35.0f, kDefaultPitch = 25.0f;
+constexpr float kDefaultYaw = 20.0f, kDefaultPitch = 14.0f;
 
 // Controllers, not npads: a Joy-Con pair counts two. The console's own Joy-Cons count one.
 int CountControllers() {
@@ -1877,6 +1888,14 @@ void TakeMotion(uint32_t chan, Channel& c, uint8_t mode) {
     c.tracker.Update({turn.x * kTau * g_settings.gyroSign[0], turn.y * kTau * g_settings.gyroSign[1],
                       turn.z * kTau * g_settings.gyroSign[2]}, {acc.x, acc.y, acc.z}, dt, [&c] { return AtRest(c.remote); });
     c.swing.Update(c.tracker.rate, dt);
+    if (c.press.Due(c.tracker.rate, dt)) {
+      c.recentrePointer = true;
+      c.angle = {};
+      if (mode != 0) {
+        c.recentre = true;
+        std::fprintf(stderr, "[mpls] chan %u: recentred at heading %.0f\n", chan, c.lastHeading * 57.3f);
+      }
+    }
     const fusion::Quat attitude = c.tracker.Attitude();
     c.shown = c.tracker.Ahead(behind, dt, 0.5f);
     if (i == 0 && c.handReset) {  // the player set the paddle or the sword straight
@@ -2010,14 +2029,7 @@ void Step(uint32_t chan, bool read) {
     c.mplsMode = mode;
     c.angle = {};
   }
-  if (padGetButtonsDown(&c.pad) & RecentreStick(c)) {  // recentre
-    c.recentrePointer = true;  // with the next sample, as the heading
-    c.angle = {};
-    if (mode != 0) {
-      c.recentre = true;  // with the next sample
-      std::fprintf(stderr, "[mpls] chan %u: recentred at heading %.0f\n", chan, c.lastHeading * 57.3f);
-    }
-  }
+  if (padGetButtonsDown(&c.pad) & RecentreStick(c)) c.press.Ask();
   // A pair: the Nunchuk half's stick. One Joy-Con: its own, for the emulated Nunchuk.
   const bool ownStick = !c.hasNunchuk && !(c.style & (HidNpadStyleTag_NpadHandheld | HidNpadStyleTag_NpadFullKey));
   const HidAnalogStickState stick = padGetStickPos(&c.pad, c.remoteIsLeft != ownStick ? 1 : 0);
@@ -2410,6 +2422,18 @@ extern "C" void kartpad_sensors_stop() {
   if (std::FILE* f = std::fopen("sdmc:/switch/wiisportsresort/motion.txt", "w")) {  // how good the radio was: about 200 reports a second
     std::fprintf(f, "Joy-Con motion reports: %llu received, %llu lost, longest gap %llu\n", static_cast<unsigned long long>(g_reportsKept),
                  static_cast<unsigned long long>(g_reportsLost), static_cast<unsigned long long>(g_longestGap));
+    // What the console's calibration left over, as learnt from the player's own movements.
+    for (const Channel& c : g_channels) {
+      if (c.hasRemote) g_learnt.Keep(c.remote.player_number, KindOf(c.style, c.remoteIsLeft), c.tracker);
+      if (c.hasNunchuk) g_learnt.Keep(c.nunchuk.player_number, KindOf(c.style, !c.remoteIsLeft), c.otherHand);
+    }
+    for (const auto& e : g_learnt.entries) {
+      if (e.when == 0) continue;
+      const fusion::V3 o = e.level.offset, k = e.level.Gain();
+      static const char* const kKinds[4] = {"left Joy-Con", "right Joy-Con", "Pro Controller", "handheld"};
+      std::fprintf(f, "%s, player number %u: accelerometer zero %.3f %.3f %.3f g, gyro gain %.3f %.3f %.3f\n", kKinds[e.kind & 3], e.player,
+                   o.x, o.y, o.z, k.x, k.y, k.z);
+    }
     std::fclose(f);
   }
   if (g_resetAssignment) ResetAssignment();

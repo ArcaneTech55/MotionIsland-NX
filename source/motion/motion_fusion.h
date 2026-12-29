@@ -81,19 +81,204 @@ struct SampleClock {
   }
 };
 
+// What the console's calibration left over: the accelerometer's zero and the gyro's gain on each axis, constants of a sensor.
+// Two things can be known without guessing: held calmly it must read 1 g in every pose, and from one calm moment to the next
+// gravity must have turned as the gyro did. Both are kept as one sum of squares. In a player's recordings the zeros were off
+// by 0.16 to 0.3 g, "down" by 9 to 21 degrees, and the right Joy-Con's gyro by +6 % in pitch and -7 % in roll, the same in
+// every session: a full swing and back then ends 6 degrees from where the hand is.
+struct Level {
+  static constexpr float kCalm = 0.1f;     // s
+  static constexpr float kSlow = 0.6f;     // rad/s
+  static constexpr float kShake = 0.05f;   // g
+  static constexpr float kGuess = 0.15f;   // g: how far off a sensor is before anything is known
+  static constexpr float kLength = 0.02f;  // g: a calm hand still sways, and the scale is not perfect either
+  static constexpr float kSure = 0.03f;    // g: 1.7 degrees
+  static constexpr float kGainGuess = 0.05f, kGainSure = 0.02f, kGainMost = 0.12f;
+  static constexpr float kFull = 31.2f;    // rad/s: the console reports no more than 5 turns a second on an axis
+  static constexpr int kPoses = 24;
+  V3 offset, gain;     // g; the share the gyro reads too little
+  float doubt = kGuess, misfit = 0;  // g
+  V3 gainDoubt{kGainGuess, kGainGuess, kGainGuess};
+  V3 down;             // the last calm reading, as measured
+  bool fresh = false;  // a calm moment ended with this sample
+  bool dropped = false;  // it was another sensor than the one learnt: all of it is forgotten
+  // Only an answer that fits every pose, and of a size a sound sensor can have. Further off it is broken: Rescue's case.
+  bool Sure() const { return doubt < kSure && misfit < 0.08f && Norm(offset) < 0.6f; }
+  // What to multiply a measured rate by; 1 on an axis that is not known yet.
+  V3 Gain() const {
+    const auto one = [&](float g, float d) { return Sure() && d < kGainSure ? 1.0f + std::clamp(g, -kGainMost, kGainMost) : 1.0f; };
+    return {one(gain.x, gainDoubt.x), one(gain.y, gainDoubt.y), one(gain.z, gainDoubt.z)};
+  }
+  // The same sensor after the controller was attached anew: what was learnt stays, the movement it was in does not.
+  // `other`: perhaps not the same one after all; then a few movements outweigh what is kept.
+  Level Kept(bool other) const {
+    Level l = *this;
+    if (other) {
+      for (auto& row : l.a) for (float& v : row) v *= 0.2f;
+      for (float& v : l.b) v *= 0.2f;
+    }
+    l.since = l.within = {};
+    l.time = l.turned = l.passed = 0;
+    l.haveLast = l.fresh = false;
+    for (V3& s : l.swept) s = {};
+    return l;
+  }
+  // `rate` without its rest rate but with the gain as measured; `step` the turn made from it.
+  void Update(V3 rate, V3 force, Quat step, float dt) {
+    fresh = dropped = false;
+    const Quat middle = since;
+    since = Unit(since * step);
+    if (haveLast) {
+      turned += Norm(rate) * dt;
+      passed += dt;
+      const float r[3] = {rate.x * dt, rate.y * dt, rate.z * dt};
+      const V3 one[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+      for (int i = 0; i < 3; ++i) swept[i] = swept[i] + (Rotate(middle, one[i]) + Rotate(since, one[i])) * (0.5f * r[i]);
+    }
+    // Reports are missing or the gyro was at its end: nobody knows how it turned.
+    if (dt > 0.02f || std::max({std::fabs(rate.x), std::fabs(rate.y), std::fabs(rate.z)}) > kFull) haveLast = false;
+    if (dt > 0.02f || Norm(force) < 0.2f || Dot(rate, rate) > kSlow * kSlow || (time > 0 && Norm(force - mean) > kShake)) {
+      time = 0;
+      return;
+    }
+    if (time == 0) mean = force, within = {};
+    within = Unit(within * step);
+    time += dt;
+    mean = mean + (force - mean) * std::min(dt / time, 1.0f);
+    if (time < kCalm) return;
+    time = 0;
+    down = mean;
+    fresh = true;
+    // Clearly not the sensor that was learnt: start again.
+    if (Sure() && std::fabs(Norm(mean - offset) - 1.0f) > 0.12f) {
+      if (++wrong >= 12) *this = {}, dropped = true;
+      return;
+    }
+    wrong = 0;
+    if (haveLast && turned > 0.35f && turned < 25.0f && passed < 6.0f) Turn();
+    haveLast = true;
+    last = mean;
+    since = {};
+    for (V3& s : swept) s = {};
+    turned = passed = 0;
+    Pose();
+    Solve();
+  }
+
+ private:
+  static constexpr int kN = 6;  // offset, gain
+  V3 mean, last, swept[3];      // swept: how far it turned about each of its axes, in the pose of the last calm moment
+  Quat since, within;
+  float time = 0, turned = 0, passed = 0;
+  bool haveLast = false;
+  int wrong = 0, poses = 0, next = 0;
+  V3 pose[kPoses];
+  float a[kN][kN]{}, b[kN]{};  // the movements' share: a x = b
+  // now - o = R^T (last - o), R the turn between them; a gain error turns R by `swept` times the gain.
+  void Turn() {
+    const V3 one[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, y = mean - Back(since, last), v = last - offset;
+    float g[3][kN];
+    for (int i = 0; i < 3; ++i) {
+      const V3 o = one[i] - Back(since, one[i]), k = Back(since, Cross(v, swept[i]));
+      g[0][i] = o.x, g[1][i] = o.y, g[2][i] = o.z;
+      g[0][3 + i] = k.x, g[1][3 + i] = k.y, g[2][3 + i] = k.z;
+    }
+    const float s = 0.03f + 0.006f * turned, w = 1.0f / (s * s), z[3] = {y.x, y.y, y.z};
+    // A movement that fits nothing (a knock, a slipped report) does not count.
+    if (Sure()) {
+      const float x[kN] = {offset.x, offset.y, offset.z, gain.x, gain.y, gain.z};
+      float far = 0;
+      for (int k = 0; k < 3; ++k) {
+        float e = z[k];
+        for (int i = 0; i < kN; ++i) e -= g[k][i] * x[i];
+        far += e * e;
+      }
+      if (far > 16.0f * s * s) return;
+    }
+    for (int i = 0; i < kN; ++i) {
+      for (int j = 0; j < kN; ++j)
+        for (int k = 0; k < 3; ++k) a[i][j] += w * g[k][i] * g[k][j];
+      for (int k = 0; k < 3; ++k) b[i] += w * g[k][i] * z[k];
+    }
+  }
+  // One entry for every 14 degrees of pose, so that a long rest in one does not outweigh the others.
+  void Pose() {
+    const float n = Norm(mean);
+    for (int i = 0; i < poses; ++i)
+      if (Dot(pose[i], mean) > 0.97f * n * Norm(pose[i])) {
+        pose[i] = pose[i] + (mean - pose[i]) * 0.2f;
+        return;
+      }
+    pose[next] = mean;
+    next = (next + 1) % kPoses;
+    poses = std::min(poses + 1, kPoses);
+  }
+  void Solve() {
+    float x[kN] = {offset.x, offset.y, offset.z, gain.x, gain.y, gain.z};
+    double m[kN][2 * kN];
+    for (int round = 0; round < 4; ++round) {
+      double r[kN];
+      for (int i = 0; i < kN; ++i) {
+        const double prior = i < 3 ? 1.0 / (kGuess * kGuess) : 1.0 / (kGainGuess * kGainGuess);
+        r[i] = b[i] - prior * x[i];
+        for (int j = 0; j < kN; ++j) {
+          m[i][j] = a[i][j] + (i == j ? prior : 0.0);
+          m[i][kN + j] = i == j;
+          r[i] -= static_cast<double>(a[i][j]) * x[j];
+        }
+      }
+      for (int p = 0; p < poses; ++p) {
+        const V3 d = pose[p] - V3{x[0], x[1], x[2]};
+        const float n = std::max(Norm(d), 0.05f), e = n - 1.0f, u[3] = {d.x / n, d.y / n, d.z / n};
+        const float w = 1.0f / (kLength * kLength) * std::min(1.0f, 0.05f / std::max(std::fabs(e), 1e-4f));
+        for (int i = 0; i < 3; ++i) {
+          r[i] += w * u[i] * e;
+          for (int j = 0; j < 3; ++j) m[i][j] += w * u[i] * u[j];
+        }
+      }
+      // Symmetric and, with the prior, positive: no pivoting.
+      for (int c = 0; c < kN; ++c) {
+        const double d = 1.0 / m[c][c];
+        for (int j = 0; j < 2 * kN; ++j) m[c][j] *= d;
+        for (int i = 0; i < kN; ++i) {
+          const double k = m[i][c];
+          if (i == c || k == 0) continue;
+          for (int j = 0; j < 2 * kN; ++j) m[i][j] -= k * m[c][j];
+        }
+      }
+      for (int i = 0; i < kN; ++i)
+        for (int j = 0; j < kN; ++j) x[i] += static_cast<float>(m[i][kN + j] * r[j]);
+    }
+    offset = {x[0], x[1], x[2]};
+    gain = {x[3], x[4], x[5]};
+    const auto root = [&](int i) { return static_cast<float>(std::sqrt(m[i][kN + i])); };
+    doubt = static_cast<float>(std::sqrt(m[0][kN] + m[1][kN + 1] + m[2][kN + 2]));
+    gainDoubt = {root(3), root(4), root(5)};
+    misfit = 0;
+    for (int p = 0; p < poses; ++p) misfit = std::max(misfit, std::fabs(Norm(pose[p] - offset) - 1.0f));
+  }
+};
+
 class Estimator {
  public:
   Quat q;               // hand -> room
   V3 bias, offset;      // rad/s; g, in the sign of the specific force (up at rest)
   V3 velocity;          // m/s
   float seconds = 0;
+  Level level;
 
   // One sample: `rate` as measured, `acc` as libnx gives it. Returns the rate without the bias.
   void Update(V3 rate, V3 acc, float dt) {
     const V3 force = acc * -1.0f;
-    if (seconds == 0) Begin(force);
-    const V3 w = rate - bias;
-    const V3 before = seconds > 0 ? lastRate : w;
+    if (seconds == 0) {
+      if (level.Sure()) offset = level.offset;
+      Begin(force - offset);
+      if (level.Sure()) SetDiagonal(kO, 0.01f), known = true;
+    }
+    const V3 plain = rate - bias, scale = level.Gain();
+    const V3 w{plain.x * scale.x, plain.y * scale.y, plain.z * scale.z};
+    const V3 before = seconds > 0 ? lastRate : w, plainBefore = seconds > 0 ? lastPlain : plain;
+    lastPlain = plain;
     // Midpoint with the coning term: exact to third order for a fast, curved swing.
     const V3 turn = (w + before) * (0.5f * dt) + Cross(before, w) * (dt * dt / 12.0f);
     const Quat middle = Unit(q * Turned(turn * 0.5f));
@@ -108,13 +293,14 @@ class Estimator {
     for (int i = 0; i < 3; ++i) axes[i] = axes[i] + Rotate(middle, Unit3(i)) * dt;
     push = push + felt * dt;
     window += dt;
-    turned += Norm(w) * dt;
+    // The console reports at most 5 turns a second on an axis and 7 g: beyond that a sensor says little.
+    const bool full = std::max({std::fabs(rate.x), std::fabs(rate.y), std::fabs(rate.z)}) > Level::kFull;
+    turned += Norm(w) * dt * (full ? 15.0f : 1.0f);
     const float most = std::max({std::fabs(acc.x), std::fabs(acc.y), std::fabs(acc.z)});
     const float hard = Norm(force - offset);
     fastest = std::max(fastest, Norm(w));
-    // A cut with a straight arm pulls over 30 g and the sensor ends at 8: beyond that it says nothing. Inside its range
-    // it is off by a couple of percent of what it reads.
-    if (most > 7.6f) clipped = 0.02f;
+    // A cut with a straight arm pulls over 30 g. Inside its range the sensor is off by a couple of percent of what it reads.
+    if (most > 6.9f) clipped = 0.02f;
     rough += (clipped > 0 ? kClipped : 0.004f + 0.02f * std::fabs(hard - 1.0f)) * dt;
     clipped -= dt;
     Watch(w, force, dt);
@@ -122,8 +308,24 @@ class Estimator {
     // Only from a hand that has hardly turned for a moment: a swing's own pull is as large as what is sought here.
     busy = std::max(Norm(w), busy * (1.0f - std::min(dt * 6.0f, 1.0f)));
     if (busy < kEasy) Gather(force, dt);
+    level.Update(plain, force, Turned((plain + plainBefore) * (0.5f * dt) + Cross(plainBefore, plain) * (dt * dt / 12.0f)), dt);
+    if (level.dropped && known) {
+      known = false;
+      offset = {};
+      SetDiagonal(kO, kFirstOffset);
+    }
+    if (level.fresh && level.Sure()) Known();
+    else if (level.fresh && !faulty) Upright();
     if (window >= kWindow) Correct();
   }
+  V3 Up() const { return Back(q, {0, 0, 1}); }
+  // How it really turns: without the rest rate, and with the gain as far as that is known.
+  V3 Rate(V3 raw) const {
+    const V3 r = raw - bias, g = level.Gain();
+    return {r.x * g.x, r.y * g.y, r.z * g.z};
+  }
+  // What the accelerometer says without its own error, as far as that is known.
+  V3 Force(V3 force) const { return force - (level.Sure() ? level.offset : offset); }
 
   // A measurement of the gyro's rate at rest. It is a sure one: far from what was thought, it is the thought that was wrong.
   void MeasureBias(V3 rate, float sigma) {
@@ -136,7 +338,6 @@ class Estimator {
   }
   float BiasDoubt() const { return std::sqrt(std::max({p[kB][kB], p[kB + 1][kB + 1], p[kB + 2][kB + 2]})); }
   float OffsetDoubt() const { return std::sqrt(std::max({p[kO][kO], p[kO + 1][kO + 1], p[kO + 2][kO + 2]})); }
-  bool Faulty() const { return faulty; }
 
 #ifdef WUHU_TUNING
  public:
@@ -158,9 +359,47 @@ class Estimator {
   WUHU_TUNED float kPace = 0.7f, kPaceTime = 0.35f;
   WUHU_TUNED float kArm = 1.0f;       // m: a swing's speed by its rate
   WUHU_TUNED float kClipped = 25.0f;  // g
+  bool known = false;
+  // The sensor's error is known: from here on it is a constant. The hand is calm at this moment, so "down" is what it reads.
+  void Known() {
+    offset = level.offset;
+    SetDiagonal(kO, 0.004f);
+    if (known) {
+      // A calm hand and a sensor that is known: if "down" is elsewhere than thought (reports were missing, a hard cut), the
+      // thought was too sure of itself. It then follows within a few samples.
+      const V3 felt = level.down - offset;
+      const float lean = std::acos(std::clamp(Dot(Up(), felt * (1.0f / Norm(felt))), -1.0f, 1.0f));
+      if (lean > 0.035f && lean > 2.0f * std::sqrt(std::max(p[0][0], p[1][1]))) {
+        SetDiagonal(kT, lean);
+        SetDiagonal(kV, 0.1f);
+        velocity = {};
+      }
+      return;
+    }
+    known = true;
+    const V3 up = level.down - offset;
+    q = Unit(Between(Rotate(q, up * (1.0f / Norm(up))), {0, 0, 1}) * q);
+    SetDiagonal(kT, 0.03f);
+    SetDiagonal(kV, 0.1f);
+    velocity = {};
+    // bias as it was: it was never touched by the accelerometer
+  }
+  // Attached in the middle of a movement, the first sample's "down" can be anywhere. The first calm moment tells.
+  void Upright() {
+    const V3 felt = level.down - offset;
+    const float n = Norm(felt);
+    if (std::fabs(n - 1.0f) > 0.2f) return;
+    const V3 thought = Rotate(q, felt * (1.0f / n));
+    const float lean = std::acos(std::clamp(thought.z, -1.0f, 1.0f));
+    if (lean < 0.6f) return;
+    q = Unit(Between(thought, {0, 0, 1}) * q);
+    SetDiagonal(kT, 0.3f);
+    SetDiagonal(kV, 0.3f);
+    velocity = {};
+  }
   float p[kN][kN]{};
   float dx[kN]{};
-  V3 lastRate, axes[3], push;
+  V3 lastRate, lastPlain, axes[3], push;
   float window = 0, turned = 0, rough = 0, fastest = 0, clipped = 0;
   // A quiet controller must read 1 g.
   V3 calmForce;
@@ -223,7 +462,7 @@ class Estimator {
     V3 up, off;
     // The solution leans on the gyro's turning over many seconds: a drift not yet measured makes up an error by itself.
     const float least = 0.4f + 80.0f * BiasDoubt();
-    if (weight < 1.0f || !Solve(up, off) || (!faulty && Norm(off) < least)) return;
+    if (known || weight < 1.0f || !Solve(up, off) || (!faulty && Norm(off) < least)) return;
     solved = true;
     Faulted();
     const V3 here = Back(spin, up * (1.0f / Norm(up)));  // up, in the hand
@@ -271,7 +510,7 @@ class Estimator {
     calm = 0;
     const V3 left = calmForce - offset;
     const float n = Norm(left), off = std::fabs(n - 1.0f);
-    if (off < 0.20f || n < 0.05f) return;
+    if (known || off < 0.20f || n < 0.05f) return;
     Faulted();
     if (solved) return;  // Rescue looks after it
     // Shortest way back to 1 g; how the controller is turned later tells the rest.
@@ -353,6 +592,7 @@ class Estimator {
       // gyro is taken at its word: its rest rate is measured at rest (Rest) and nowhere else, so no way of moving the
       // hand can be taken for a sensor error.
       k[2] = k[kB] = k[kB + 1] = k[kB + 2] = 0;
+      if (known) k[kO] = k[kO + 1] = k[kO + 2] = 0;
     }
     for (int i = 0; i < kN; ++i) dx[i] += k[i] * left;
     float row[kN];
@@ -420,25 +660,32 @@ struct Tracker {
   Rest rest;
   V3 bias, rate, last;  // rad/s; `rate` without the bias, `last` the one before
   V3 pull;              // rad/s^2, how the rate changes
-  V3 force;             // g, up at rest: the acceleration as measured; a faulty sensor's without its offset
+  V3 force;             // g, up at rest: the acceleration without the sensor's own error
   float seconds = 0;
   uint32_t measured = 0;  // how often the rest rate was
   // `sure`: asked when the controller seems to lie still, before its rate is taken for the rest rate.
   template <typename Sure>
   void Update(V3 raw, V3 acc, float dt, Sure sure) {
+    // An empty report: the sensor is starting or stopping. Taken for a measurement it would mean free fall.
+    if (acc.x == 0 && acc.y == 0 && acc.z == 0) {
+      last = rate = pull = {};
+      return;
+    }
     rest.Update(raw, acc, dt);
     if (rest.ready && sure()) filter.MeasureBias(rest.found, 0.0004f), ++measured;
-    last = seconds > 0 ? rate : raw - filter.bias;
+    last = seconds > 0 ? rate : filter.Rate(raw);
     filter.Update(raw, acc, dt);
     bias = filter.bias;
-    rate = raw - bias;
-    force = acc * -1.0f - (filter.Faulty() ? filter.offset : V3{});
+    rate = filter.Rate(raw);
+    force = filter.Force(acc * -1.0f);
     pull = dt > 0.02f || seconds <= 0 ? V3{} : (rate - last) * (1.0f / dt);
     seconds += dt;
   }
   void Update(V3 raw, V3 acc, float dt) {
     Update(raw, acc, dt, [] { return true; });
   }
+  // The same Joy-Con as before, attached anew.
+  void Know(const Level& learnt, bool other = false) { filter.level = learnt.Kept(other); }
   Quat Attitude() const { return filter.q; }
   V3 Up() const { return Back(filter.q, {0, 0, 1}); }
   // The attitude `ahead` seconds from the last sample, by the rate and by how it changes: a hand is quick to speed up and
@@ -461,6 +708,34 @@ struct Tracker {
     const float far = Norm(lead);
     if (far > most) lead = lead * (most / far);
     return Unit(filter.q * Turned(lead));
+  }
+};
+
+// What was learnt of each controller while the program runs. The players menu, a Nunchuk that comes or goes and the
+// sleep mode attach the sensors anew; each time the games got one to five minutes of a room tipped by the sensor's error.
+struct Learnt {
+  struct Entry { uint32_t player = 0, kind = 0; uint64_t when = 0; Level level; };
+  std::array<Entry, 12> entries{};
+  uint64_t clock = 0;
+  // `kind`: which hand's Joy-Con, or another controller. Both only have to tell controllers apart.
+  void Keep(uint32_t player, uint32_t kind, const Tracker& t) {
+    if (!t.filter.level.Sure()) return;
+    Entry* at = &entries[0];
+    for (Entry& e : entries) {
+      if (e.when != 0 && e.player == player && e.kind == kind) { at = &e; break; }
+      if (e.when < at->when) at = &e;
+    }
+    *at = {player, kind, ++clock, t.filter.level};
+  }
+  // The one last seen in this place, or, when the players menu moved it, the last one of its kind.
+  void Give(uint32_t player, uint32_t kind, Tracker& t) const {
+    const Entry* best = nullptr;
+    for (const Entry& e : entries) {
+      if (e.when == 0 || e.kind != kind) continue;
+      if (e.player == player) { t.Know(e.level); return; }
+      if (best == nullptr || e.when > best->when) best = &e;
+    }
+    if (best != nullptr) t.Know(best->level, true);
   }
 };
 }  // namespace fusion

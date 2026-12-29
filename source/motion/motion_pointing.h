@@ -51,6 +51,23 @@ struct Steady {
   }
 };
 
+// The player presses "this is forward". In a player's 315 presses the hand was often still on its way: in 40 within 0.2 s of a
+// swing, 8 of them in the middle of one, and forward was then anywhere, until the next press. So it counts when the hand has
+// arrived: at once if it is calm, else within a quarter of a second, and never during a swing.
+struct Press {
+  bool wanted = false;
+  float waited = 0;
+  void Ask() { wanted = true, waited = 0; }
+  bool Due(fusion::V3 rate, float dt) {
+    if (!wanted) return false;
+    waited += dt;
+    const float speed = fusion::Norm(rate);
+    if (speed > 5.2f ? waited < 1.5f : speed > 0.8f && waited < 0.25f) return false;
+    wanted = false;
+    return true;
+  }
+};
+
 // The pointer is a ray from the hand through the screen's plane. `home` turns the room so that the TV is straight
 // ahead; it is a turn about the vertical only, so up and down always come from gravity and cannot drift. Nothing here
 // ever flows back into the attitude.

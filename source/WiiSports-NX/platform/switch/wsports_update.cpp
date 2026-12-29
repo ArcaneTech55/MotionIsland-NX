@@ -50,13 +50,13 @@ bool JsonString(const char* json, const char* key, char* out, size_t size) {
 void ReadInstalled() {
   if (g_installedRead) return;
   g_installedRead = true;
+  std::snprintf(g_installed, sizeof(g_installed), "%s", "@BUILT@");  // edits_23.py: this program's own version
   std::FILE* f = std::fopen(kInstalledPath, "r");
   if (!f) return;
   char text[512] = "";
   const size_t n = std::fread(text, 1, sizeof(text) - 1, f);
   text[n] = 0;
   std::fclose(f);
-  JsonString(text, "version", g_installed, sizeof(g_installed));
   JsonString(text, "url", g_url, sizeof(g_url));
 }
 

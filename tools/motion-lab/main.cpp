@@ -205,7 +205,7 @@ struct Lab {
     const float g = std::sqrt(raw.acceleration.x * raw.acceleration.x + raw.acceleration.y * raw.acceleration.y + raw.acceleration.z * raw.acceleration.z);
     At(6, 1, "samples %llu  missed %llu  made up by the system %llu  newest %.1f ms old", static_cast<unsigned long long>(samples),
        static_cast<unsigned long long>(missed), static_cast<unsigned long long>(invented), age.Age(Now()) * 1000);
-    At(7, 1, "acceleration %.3f g (still: 1.000)  sensor off by %+.3f %+.3f %+.3f g%s", g, off.x, off.y, off.z, tracker.filter.Faulty() ? "  RECALIBRATE IT" : "");
+    At(7, 1, "acceleration %.3f g (still: 1.000)  sensor off by %+.3f %+.3f %+.3f g%s", g, off.x, off.y, off.z, tracker.filter.level.Sure() && fusion::Norm(tracker.filter.level.offset) > 0.1f ? "  RECALIBRATE IT" : "");
     At(8, 1, "gyro error found %+.3f %+.3f %+.3f deg/s", b.x, b.y, b.z);
     At(9, 1, "turned since the centre: ours %6.2f   the system's %6.2f degrees", OurTurn(), NativeTurn());
     At(10, 1, "pointer %+.2f %+.2f", pointer.x, pointer.y);

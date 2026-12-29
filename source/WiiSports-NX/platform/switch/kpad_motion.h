@@ -34,9 +34,9 @@ inline void FollowAll(Axes& now, float& value, float& speed, Axes to, float limi
 }
 
 // One sample, oldest first. The limits are what the remote's and the Nunchuk's sensors can report.
-inline void Step(Motion& m, Axes acc, Axes nunchuk, float radius, float sensitivity) {
+inline void Step(Motion& m, Axes acc, Axes nunchuk, float radius, float sensitivity, float nunchukMost = 2.1f) {
   FollowAll(m.acc, m.accValue, m.accSpeed, acc, 3.4f, radius, sensitivity);
-  FollowAll(m.nunchuk, m.nunchukValue, m.nunchukSpeed, nunchuk, 2.1f, radius, sensitivity);
+  FollowAll(m.nunchuk, m.nunchukValue, m.nunchukSpeed, nunchuk, nunchukMost, radius, sensitivity);
   // Gravity's direction, from the raw reading. The further from 1 g, the less it counts; at 0 or 2 g not at all.
   const Axes a{std::clamp(acc.x, -3.4f, 3.4f), std::clamp(acc.y, -3.4f, 3.4f), std::clamp(acc.z, -3.4f, 3.4f)};
   const float length = Length(a);
