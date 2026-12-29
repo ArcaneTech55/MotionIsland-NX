@@ -1,47 +1,43 @@
-# Architecture
+# How it all fits together
 
-## From disc to NRO
+## From your disc to the Switch
 
-`source/build_nx.py` runs four steps per game:
+`source/build_nx.py` does four things for each game:
 
-1. **stage**: takes the KartPadNX toolkit, moves the runtime's addresses to this game's (`scripts/rekey.py` and the address maps), applies
-   the changes in `scripts/post_rekey.py`, `scripts/stage_switch.py` and `source/tooling/edits_*.py`, and builds the translator.
-2. **translate**: WiiCompiled turns `main.dol` into C++ files ("shards"), one function per guest function.
-3. **configure**: CMake for AArch64, with the shaders in `deko/` and the function order in `work/pgo/*.order.ld`.
-4. **compile**: clang and lld make the NRO.
+1. **Stage:** gets the KartPadNX toolkit, points it at this game's addresses, and adds this project's changes from `source/tooling/edits_*.py`
+2. **Translate:** WiiCompiled turns the game's code (`main.dol`) into C++, one function at a time
+3. **Configure:** CMake sets everything up for the Switch, with the shaders already compiled
+4. **Compile:** clang and lld make the finished NRO
 
-Other projects' sources are fetched at fixed commits and are not copied into this repository. This project's changes are patches and scripts
-that stop when the text they expect is not there.
+Other projects' code isn't copied in here. It's downloaded at one fixed version, and if something in it isn't what we expect, the build stops instead of guessing.
 
-## At run time
+## While you play
 
-| Thread | Work |
+The Switch only gives a game three cores, so who runs where is decided by hand:
+
+| Thread | What it does |
 |---|---|
-| Game | The translated code and its native replacements |
-| `gx_hle`, `gx_worker` | Read the game's graphics commands, build pipelines and deko3d command lists |
-| Sound | Mixes the game's sound; a slow frame does not delay it (`wsports_snd_host`) |
-| Disc and saves | File access without stopping the game (`dvd_async`) |
-| Sensors | Reads all six-axis sensors every 4 ms into ring buffers |
+| **Game** | The translated game code, plus the parts rewritten to be faster |
+| **Graphics** (`gx_hle`, `gx_worker`) | Reads what the game wants drawn and turns it into Switch graphics commands |
+| **Sound** | On its own, so a slow frame doesn't hold up the music |
+| **Disc and saves** | In the background, so the game doesn't stop for them |
+| **Sensors** | Reads every Joy-Con every 4 ms |
 
-The Switch leaves three cores to an application, so the threads are placed by hand.
+**Graphics.** The Wii's drawing commands (GX) are translated to deko3d. Shaders are compiled in advance, so the game doesn't stop to make them.
 
-**Graphics.** The Wii's GX commands are interpreted natively. Colour stages become shaders, which are compiled in advance; draws, textures
-and palettes are recorded in order with the changes the game makes to them in memory.
+**Faster parts.** The slowest functions were rewritten in C++ and NEON. Each one ran against the original with 10,000 to 60,000 random inputs and had to
+give the exact same answer.
 
-**Native routines.** Functions that take the most time are rewritten in C++/NEON and linked over the translated ones
-(`-Wl,--wrap`). Each was compared with the translated version on random input (10,000 to 60,000 calls) and had to give identical results.
+**Quitting.** Sound goes off first, then the sensors, then the rest. That order matters: anything that isn't handed back stays open until you restart the Switch.
 
-**Leaving.** The sound is muted first. `kartpad_sensors_stop` ends the sensor thread before the system services close. The homebrew loader's process
-lives on after a game, so what is not given back, such as the sound output, stays open until the console restarts.
+## Speed
 
-## Performance work so far
-
-Measured in the PC test build with the same thread layout, in million cycles per frame of the game thread:
+How much work the game thread has per frame, in million cycles (measured on a PC):
 
 | | 1.4 | 1.5 to 1.8 |
 |---|---:|---:|
 | Resort, Swordplay Showdown | 9.27 | 7.43 (−20 %) |
 
-Budget at the Switch's stock 1020 MHz: 17.0 M cycles per frame. The ARM cores need more cycles than a PC for the same work: older console
+At stock clocks (1020 MHz) there's room for 17.0 M cycles per frame. Version 2.4 runs well there when you play it, but nobody has measured it yet. The older numbers: The ARM cores need more cycles than a PC for the same work: older console
 logs show 18 to 28 M in heavy scenes. The first `speed.txt` (`speed_report18.h`) from a console, 1.9 at 1785 MHz, gives about
 14.6 M in Archery, 13.4 M in the menus and 9.2 M in Cycling, on average; the busiest single seconds need 24 to 27 M.
