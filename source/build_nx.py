@@ -149,6 +149,7 @@ def stage(g, run, ws, logs):
     importlib.import_module("edits_20").apply(ws)
     importlib.import_module("edits_21").apply(ws)
     importlib.import_module("edits_22").apply(ws)
+    importlib.import_module("edits_23").apply(ws)
     p = wc / "translator/src/Translator.Core/Analysis/GuestNonvolatilePreservationAnalyzer.cs"
     text = p.read_bytes().decode("utf8")
     if text.count("{ 0x801A1F58u, 0x801938FCu }") != 1:

@@ -32,7 +32,7 @@ def main():
     nand.mkdir(parents=True)
     os.link(FACELIB / "RFL_Res.dat", nand / "RFL_Res.dat")
     (HOME / "controls.cfg").write_text(
-        "left_remote 0\nacc_sign_x -1\nacc_sign_y 1\nacc_sign_z 1\nacc_clamp 3.4\npointer_yaw 35\npointer_pitch 25\n",
+        "left_remote 0\nacc_sign_x -1\nacc_sign_y 1\nacc_sign_z 1\nacc_clamp 3.4\npointer_yaw 20\npointer_pitch 14\n",
         newline="\n")
     # KartPadNX's display-list shortcuts were measured on Mario Kart's lists. Until they are measured
     # on these, the plain paths: the same ones the PC build runs.
