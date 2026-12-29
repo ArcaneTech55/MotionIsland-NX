@@ -15,6 +15,10 @@ Results and recordings go to `/switch/wuhumotion-lab`. They hold sensor values o
 
 ## In the games
 
+- [ ] **New in 2.2, level**: after a few minutes of play, does the paddle lie flat when the Joy-Con does? Open and close the players menu: is it still right?
+- [ ] **New in 2.2, recentring**: how often is a stick click needed in ten minutes of Table Tennis, compared with 2.1?
+- [ ] **New in 2.2, Wii Sports boxing**: do left and right punches count alike, and does the boxer stand upright with calm fists? Do both dodges work?
+- [ ] **New in 2.2**: send `motion.txt`. It shows what was learnt about each Joy-Con
 - [ ] **New in 2.1, Speed Slice**: do the cars behind the fountain keep their colour and their windows for a whole match?
 - [ ] **New in 2.1, Island Flyover**: fly through the tunnel in the volcano. Is the upper left quarter of the picture as bright as the rest?
 - [ ] **New in 2.1, Swordplay and Table Tennis**: does the direction hold through hard swings with the thumb on the stick? Does Down with a calm hand

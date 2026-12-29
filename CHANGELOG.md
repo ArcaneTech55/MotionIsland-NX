@@ -4,6 +4,33 @@ Versions 1.2 and later are this fork's. 1.1 and 1.0 are upstream's ([Sports Coll
 "PC" and "simulated" mean measured in the PC test build or in simulation. Unless a line says otherwise, nothing after 1.1 has been
 confirmed by measurements on a console.
 
+## Version 2.2, both games
+
+From about 100 minutes of one player's recordings on a console (Table Tennis, boxing, menus). The numbers below come from replaying those recordings;
+how it plays has to be confirmed on the console.
+
+- **"Down" was wrong by 9 to 21 degrees, and with it paddles, swords and the pointer.** Both Joy-Cons' accelerometers were off by 0.16 to 0.3 g,
+  constant within a session, most likely from a calibration of the console on a surface that was not level. 2.0 and 2.1 handed that to the games. Now it is learnt
+  from the player's own movements: held calmly a sensor must read 1 g, and between two calm moments gravity must turn as the gyro does
+- **The gyro's gain is corrected per axis.** The right Joy-Con read 5 to 8 % too little in pitch and 6 % too much in roll, in all three
+  sessions long enough to tell. After
+  big swings the tilt was off by 5.2 degrees (one in ten by 12.6), now by 3.1 (7.3). It is used only once it is known to 2 %
+- **What was learnt survives the players menu, a Nunchuk that comes or goes, and sleep.** Each of these threw it away, and it takes one to five minutes to
+  learn. In the first ten seconds after that the tilt was off by 14.5 degrees, now by 3. It is still not stored between two starts
+- **A Joy-Con that is attached in the middle of a swing** took "down" from that one report and could be upside down for up to a minute. The first calm
+  moment now sets it right
+- **Recentring waits for the hand.** Of 315 recorded stick clicks 40 came in a swing or within 0.2 s of one, and made forward wherever the
+  hand was; the next click was then needed soon. A click now counts when the hand has arrived, at once if it is calm, within a quarter of a second otherwise
+- **Wii Sports boxing: both fists by the same measure.** The game takes a punch's strength from the whole acceleration. The left fist ended at a Nunchuk's
+  2.1 g and came out weaker; it now has the remote's 3.4 g. In the recording its punches get 5 to 15 % stronger; how many
+  count stays the same (53 of 75 forward strokes of the left hand). Leaning gets the corrected "down"
+- The console reports at most 7.00 g and 1800 degrees a second. The filter waited for 7.6 g, which never comes. It now trusts a sensor at its end less
+- The pointer needs 20 and 14 degrees to the edges of the screen instead of 35 and 25
+- `mpls_log` is off by default. The version is shown by the program itself, on the Updates tab and in the Homebrew Menu
+- Known fault, Wii Sports only: a left Joy-Con that changes between Nunchuk and Wii Remote (a pair is split or joined) starts with its
+  level turned the wrong way round, until it is learnt anew
+- Not solved: with a gyro alone the heading still wanders. Between two recentrings it was off by 13 to 19 degrees in the middle, before and after these changes
+
 ## Version 2.1, both games
 
 From one player's 16 minutes of Resort on a console: a recording of the sensors and the renderer, and screenshots of the faults. All three faults

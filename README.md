@@ -16,8 +16,8 @@ processor. It is not an emulator. [What this fork adds](#upstream-and-this-fork)
 > your own disc. Do not share the NROs you build: they contain translated game code.
 
 > [!NOTE]
-> **Status of 2.0:** builds, and passes its simulations and PC tests, some of them inside the running games. How it plays and how fast it
-> runs have **not yet been confirmed on a Switch**. [docs/HARDWARE-TESTS.md](docs/HARDWARE-TESTS.md) lists what is open. Reports are welcome.
+> **Status of 2.2:** builds, and its motion code was checked by replaying recordings from a real Switch. How it plays has
+> **not yet been confirmed on a Switch**. [docs/HARDWARE-TESTS.md](docs/HARDWARE-TESTS.md) lists what is open. Reports are welcome.
 
 ## Features
 
@@ -32,7 +32,8 @@ processor. It is not an emulator. [What this fork adds](#upstream-and-this-fork)
 - Direction and pointer are brought forward to the moment the game reads them, so the age of a radio packet does not show as lag or jitter
 - The pointer is a real ray through the screen's plane, from the gyro alone. No sensor bar is needed or supported. It tells the movement
   you mean from the tremble of the hand, so it stands like a mouse pointer and still moves at once
-- One stick click recentres at once
+- A wrong sense of level and a wrong gain of the gyro are found from the player's own movements, for each Joy-Con, while the game runs
+- One stick click recentres, as soon as the hand has arrived
 
 **Controllers**
 - A right and a left Joy-Con become one player by themselves: the right one is the Wii Remote, the left one the Nunchuk
@@ -66,7 +67,7 @@ Everything in this table was measured **on a PC**, in simulation or in the PC te
 | Heading error after three minutes in the hand, typical Joy-Con | 9.2° | 7.9° | 9.2° |
 | Direction of a sword at the moment of the read, cuts (RMS) | 1.12° | 1.07° | 1.12° |
 
-Measured for 1.8 and not touched since: boxing and leaning in Baseball are identical to 1.7 for the same movements; 98 of 98 simulated
+Measured for 1.8: boxing and leaning in Baseball are identical to 1.7 for the same movements; 98 of 98 simulated
 swings pass tennis' first test and 87 its stricter second one (1.7: 98 and 89); Joy-Cons joining, splitting, sleeping and returning in another
 order end up right in 96 of 96 cases. The paddle and the sword of Resort have exactly the Joy-Con's angle, as since 1.7.
 
@@ -128,7 +129,7 @@ direction is then forward for this player only.
 
 | Key | Default | |
 |---|---:|---|
-| `pointer_yaw`, `pointer_pitch` | 35, 25 | Degrees from the middle to the edge of the screen |
+| `pointer_yaw`, `pointer_pitch` | 20, 14 | Degrees from the middle to the edge of the screen |
 | `pointer_ahead` | 8 | Milliseconds the pointer is shown ahead, 0 to 40 |
 | `players_menu` | 0 | 1 opens the players menu at every start, as up to 1.7 |
 | `gyro_zero_drift` | 1 | The system's own drift correction: 0 loose, 1 standard, 2 tight |

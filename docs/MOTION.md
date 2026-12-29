@@ -72,7 +72,7 @@ on them. The system's own fusion cannot be simulated. WuhuMotion Lab shows and r
 - The gyro alone moves the attitude. Everything else only corrects it, slowly, so there is no added delay.
 - A hand cannot keep accelerating: over time its velocity stays small. That turns the accelerometer into a gravity reference **during**
   movement. The faster the hand turns, the less it counts.
-- An accelerometer at its limit (8 g) says little, and is trusted accordingly.
+- The console reports at most 7 g and 5 turns a second on an axis. A sensor at that limit says little, and is trusted accordingly.
 - This reference may not touch the heading, which gravity cannot show, nor the gyro's drift. Drift is measured at rest and nowhere else, so no
   way of moving the hand is ever taken for a sensor error. 1.9 corrected a little of it by gravity.
 - `Solve` collects calm moments in different poses and solves gravity and offset directly. It is for badly calibrated sensors.
@@ -81,7 +81,12 @@ on them. The system's own fusion cannot be simulated. WuhuMotion Lab shows and r
 tilt by 0.13 degrees, and the system agrees (`hidIsSixAxisSensorAtRest`). Simulated hands, however steady, never passed in ten minutes for
 each case; on a table it takes 1.5 s and is right to 0.013 °/s.
 
-The acceleration goes to the game as measured. Only when the accelerometer has proved to be faulty is its offset taken off.
+`Level` finds what the console's calibration left over: the accelerometer's zero and the gyro's gain on each axis. Every calm tenth of a second gives a
+pose in which the sensor must read 1 g, and two of them give a turn of gravity that must be the gyro's. Six unknowns, one sum of least squares. The zero
+is used when it is known to 0.03 g, the gain of an axis when it is known to 2 %. `Learnt` keeps both while the program runs, so that a sensor attached
+anew starts with them; if it turns out to be another Joy-Con, they are dropped or outweighed within minutes. `motion.txt` shows them.
+
+The acceleration goes to the game without that offset.
 
 ## Reading the sensor
 
@@ -112,7 +117,7 @@ Rates and accelerations are not turned forward.
 ## Pointing
 
 The pointer is where a ray from the controller meets the screen's plane (`tan`, not degrees). Centring stores a quaternion, so it works in
-any grip and at once. The controller's own orientation is never changed by the pointer, so a paddle
+any grip. A click counts when the hand has arrived (`Press`): at once if it is calm, within a quarter of a second if not, never during a swing. The controller's own orientation is never changed by the pointer, so a paddle
 cannot lock at the edge of the screen.
 
 **Tremble.** A hand trembles 7 to 12 times a second. `Steady` is one low-pass that opens with the speed of the hand, averaged over a tremble,
