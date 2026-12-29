@@ -169,7 +169,7 @@ void ui_draw(uint32_t* fb, const Assets* a, const UiState* s) {
   int x = hint(fb, a, kCardX0, 648, "A", "Play");
   x = hint(fb, a, x, 648, "Y", s->musicOn ? "Music off" : "Music on");
   hint(fb, a, x, 648, "+", "Exit");
-  const char* by = "Port: Alex, youla";
+  const char* by = "MotionIsland NX";
   text(fb, &a->small, card_x(1) + kCardW - text_width(&a->small, by), 648 + (34 - a->small.height) / 2, by,
        RGB(130, 148, 162), 255);
   if (s->fade < 1) {

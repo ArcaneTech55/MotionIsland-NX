@@ -89,7 +89,7 @@ void CheckMain(void*) {
       curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
       curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L);
       curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 6L);
-      curl_easy_setopt(curl, CURLOPT_USERAGENT, "sports-collection-game");
+      curl_easy_setopt(curl, CURLOPT_USERAGENT, "motionisland-nx-game");
       curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, Sink);
       curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
       const CURLcode rc = curl_easy_perform(curl);

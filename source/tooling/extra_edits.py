@@ -348,7 +348,7 @@ edit("build/wiicompiled-fpscr/aurora-main/lib/gfx/pipeline_cache.cpp",
      ("  if (kartpad_set_boot_cpu_boost) {\n    kartpad_set_boot_cpu_boost(0);\n  }\n", ""))
 print("clocks are left alone")
 
-# Chrome and Edge let no web page create a .cfg file, so the online installer adds .txt to those names. The games take
+# A browser may save a .cfg file with .txt added to its name. The games take
 # it off again, before anything reads a setting.
 edit("switch/src/perf_switch.cpp",
      ("#include <mutex>\n", "#include <mutex>\n\n#include <sys/stat.h>\n"),
