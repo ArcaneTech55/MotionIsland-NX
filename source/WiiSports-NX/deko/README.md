@@ -11,7 +11,7 @@ Shipped in the NRO's RomFS by `source/build_nx.py` (`deko_seeds`), so they are r
 Both are the renderer's own shaders and pipeline states: no game code or data. To add more, play every sport on a
 console, copy those two files from the game's `Cache` folder, and pack them again (the old file goes in first).
 
-Recorded 2026-12-15 on an original Switch, Alex's own play of both games.
+Recorded 2026-12-15 on an original Switch, from playing both games.
 
 Extended 2026-12-23 for 1.4: the same console's pipelines of 2026-12-23 and those of the PC test runs. The shader texts changed with
 `tooling/edits_tev.py`, so every shader was compiled again with `tooling/shaderc`: 1800 stages, none without compiled code.

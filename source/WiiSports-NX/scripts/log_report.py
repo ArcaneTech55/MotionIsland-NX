@@ -61,7 +61,7 @@ def main():
         out.append("")
     hangs = [l for l in log if l.startswith("[diag] no frame") or "hang: aborting" in l]
     if hangs:
-        out.append("## Congeladas\n")
+        out.append("## Freezes\n")
         out += [f"- `{h}`" for h in hangs[:4]]
         out.append("")
 
@@ -96,21 +96,21 @@ def main():
         under = [s for s in playing if s["fps"] < 57]
         fps_sorted = sorted(s["fps"] for s in playing)
         out.append("## FPS\n")
-        out.append(f"{len(playing)} s con imagen. Mediana {fps_sorted[len(fps_sorted) // 2]:.0f}, "
-                   f"peor 5 % {fps_sorted[len(fps_sorted) // 20]:.0f}, segundos bajo 57: {len(under)} "
+        out.append(f"{len(playing)} s with a picture. Median {fps_sorted[len(fps_sorted) // 2]:.0f}, "
+                   f"worst 5 % {fps_sorted[len(fps_sorted) // 20]:.0f}, seconds below 57: {len(under)} "
                    f"({100 * len(under) // len(playing)} %). CPU {playing[-1].get('cpu', 0):.0f} MHz.\n")
         causes = {
-            "modo síncrono de GPU": sum(1 for s in under if s["sync"]),
-            "compilando shaders": sum(1 for s in under if s.get("compiles", 0) > 0),
-            "lectura de disco >50 ms/s": sum(1 for s in under if s.get("dvdms", 0) > 50),
-            "listas de dibujo >100 ms/s": sum(1 for s in under if s.get("dlms", 0) > 100),
-            "espera del hilo GX >100 ms/s": sum(1 for s in under if s.get("gxwait", 0) > 100),
+            "GPU in synchronous mode": sum(1 for s in under if s["sync"]),
+            "compiling shaders": sum(1 for s in under if s.get("compiles", 0) > 0),
+            "disc reads >50 ms/s": sum(1 for s in under if s.get("dvdms", 0) > 50),
+            "display lists >100 ms/s": sum(1 for s in under if s.get("dlms", 0) > 100),
+            "waiting for the GX thread >100 ms/s": sum(1 for s in under if s.get("gxwait", 0) > 100),
         }
-        out.append("Segundos lentos que coinciden con cada causa (pueden solaparse):\n")
+        out.append("Slow seconds that match each cause (they can overlap):\n")
         for k, v in sorted(causes.items(), key=lambda kv: -kv[1]):
             out.append(f"- {k}: {v}")
-        out.append("\nTramos de 10 s:\n")
-        out.append("| s | FPS medio | peor cuadro ms | p95 ms | síncrono | shaders | listas ms/s | disco ms/s |")
+        out.append("\nStretches of 10 s:\n")
+        out.append("| s | average FPS | worst frame ms | p95 ms | synchronous | shaders | lists ms/s | disc ms/s |")
         out.append("|---|---|---|---|---|---|---|---|")
         for i in range(0, len(secs), 10):
             chunk = [s for s in secs[i:i + 10] if s["fps"] > 0]
@@ -126,25 +126,25 @@ def main():
 
     gpu = [l for l in log if l.startswith("[dk] frames ")]
     if gpu:
-        out.append("## GPU por tramo\n")
+        out.append("## GPU by stretch\n")
         for l in gpu:
             m = re.search(r"frames (\d+-\d+): ([\d.]+) presents/s.*record ([\d.]+) ms.*longest ([\d.]+) ms, ([\d.]+) submits", l)
             if m:
-                out.append(f"- cuadros {m.group(1)}: {m.group(2)}/s, grabación {m.group(3)} ms, "
-                           f"peor {m.group(4)} ms, {m.group(5)} envíos por cuadro")
+                out.append(f"- frames {m.group(1)}: {m.group(2)}/s, recording {m.group(3)} ms, "
+                           f"worst {m.group(4)} ms, {m.group(5)} submits a frame")
         out.append("")
 
     errors = [l for l in log if re.search(r"kickoff failed|append failed|retried \d+ times|STALL", l)]
     if errors:
-        out.append("## GPU: errores y reintentos\n")
+        out.append("## GPU: errors and retries\n")
         out += [f"- `{e[:140]}`" for e in errors[:6]]
         out.append("")
 
     autos = [l for l in log if l.startswith("[auto]")]
     if autos:
-        out.append(f"## Piloto automático\n\n{len(autos)} eventos; último: `{autos[-1]}`\n")
+        out.append(f"## Autopilot\n\n{len(autos)} events; last: `{autos[-1]}`\n")
 
-    print("\n".join(out) if out else "Sin datos útiles en el log.")
+    print("\n".join(out) if out else "Nothing useful in the log.")
 
 
 if __name__ == "__main__":

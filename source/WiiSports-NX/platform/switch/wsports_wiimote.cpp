@@ -148,7 +148,7 @@ void SavePairing() {
 // The left Joy-Con's pointer direction. Three guesses were wrong on the console (run64 accelerometer
 // turn, run65 raw, run67 half a turn about its length), so the player picks it: D-pad down on a left
 // remote (nothing in the game) steps through the four sign pairs and the choice is kept here.
-// Bit 0 flips up/down (hid x), bit 1 left/right (hid z). run68: Alex's pointer is right with 0,
+// Bit 0 flips up/down (hid x), bit 1 left/right (hid z). run68: the pointer is right with 0,
 // the raw sensor, so 0 is the default.
 // 2026-12-12: a single press changed it by accident (even the press that joined the game) and it was saved, so
 // the motion came back inverted. It now takes a 1.5 s hold, and the file has a new name to start from 0 again.
