@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""The same build as the online installer, on a PC and from the source code. It leaves the work tree make_kit.py needs.
+"""Builds both games and the launcher on a PC, from your own disc and this source code.
 
     build_pc.py <disc image> <output folder> [--cover <picture>]
 
 Nothing here contains game code or data. Everything is made on this PC from the image you pick, and stays on it.
 Needs Windows 10 or 11, Python 3.12 or newer, 16 GB of memory and 12 GB of free space. The first run gets about 1.9 GB of
-compilers and sources from their own pages. Most people want the online installer instead, which needs none of this.
+compilers and sources from their own pages.
 """
 import argparse
 import hashlib
