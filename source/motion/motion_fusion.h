@@ -123,6 +123,22 @@ struct Level {
     for (V3& s : l.swept) s = {};
     return l;
   }
+  // What an earlier evening learnt. It counts as much as a few minutes of play: a sensor the console has calibrated anew
+  // since then outweighs it, and Estimator::Doubt replaces it when what is learnt now says otherwise.
+  static Level From(V3 offset, V3 gain, bool gainKnown) {
+    constexpr float kOffset = 0.015f, kGain = 0.015f;
+    Level l;
+    const float x[kN] = {offset.x, offset.y, offset.z, gain.x, gain.y, gain.z};
+    for (int i = 0; i < (gainKnown ? kN : 3); ++i) {
+      const float s = i < 3 ? kOffset : kGain;
+      l.a[i][i] = 1.0f / (s * s);
+      // With the first guess's share, or every evening would bring it a little nearer to nothing.
+      l.b[i] = (l.a[i][i] + 1.0f / (i < 3 ? kGuess * kGuess : kGainGuess * kGainGuess)) * x[i];
+    }
+    l.Solve();
+    return l;
+  }
+  bool GainSure() const { return Sure() && std::max({gainDoubt.x, gainDoubt.y, gainDoubt.z}) < kGainSure; }
   // `rate` without its rest rate but with the gain as measured; `step` the turn made from it.
   void Update(V3 rate, V3 force, Quat step, float dt) {
     fresh = dropped = false;
@@ -259,6 +275,79 @@ struct Level {
   }
 };
 
+// What the gyro reads too much while it moves. The console corrects the rest rate itself and holds a Joy-Con that lies still at
+// exactly 0, so a measurement at rest says nothing: in a player's recordings 0.2 to 0.8 degrees a second were left in movement.
+// Gravity shows it. Between two moments in which the hand is really calm it must have turned as the gyro says; a slow turn that
+// is meant moves gravity as well and is no error. It is told by the past ten minutes, as it changes with the evening.
+struct Drift {
+  static constexpr float kCalm = 0.15f, kSlow = 0.35f, kShake = 0.04f, kOff = 0.03f;  // s, rad/s, g, g
+  WUHU_TUNED float kGuess = 0.006f;                                                 // rad/s
+  WUHU_TUNED float kMemory = 600.0f;                                                // s
+  static constexpr float kMoves = 0.017f;                                           // rad/s: slower, the console holds it at 0
+  V3 bias;  // rad/s, nearer to 0 the less is known
+  uint32_t seen = 0;
+  // The console's zero is one: nothing is taken off a Joy-Con that lies still.
+  static float Share(V3 raw) { const float n = Dot(raw, raw); return n / (n + kMoves * kMoves); }
+  // `rate`: with the gain, without this. `force`: without the sensor's zero. `known`: that zero is.
+  void Update(V3 rate, V3 raw, V3 force, bool known, float dt) {
+    if (dt > 0.02f || !known) {
+      have = false;
+      calm = 0;
+      before = rate;
+      return;
+    }
+    const V3 step = (rate + before) * (0.5f * dt) + Cross(before, rate) * (dt * dt / 12.0f);
+    const Quat middle = Unit(q * Turned(step * 0.5f));
+    q = Unit(q * Turned(step));
+    before = rate;
+    turned += Norm(rate) * dt;
+    passed += dt;
+    const float share = Share(raw) * dt;
+    const V3 one[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    for (int i = 0; i < 3; ++i) lasted[i] = lasted[i] + Rotate(middle, one[i]) * share;
+    if (Dot(rate, rate) > kSlow * kSlow || std::fabs(Norm(force) - 1.0f) > kOff || (calm > 0 && Norm(force - mean) > kShake)) {
+      calm = 0;
+      return;
+    }
+    if (calm == 0) mean = force;
+    calm += dt;
+    mean = mean + (force - mean) * std::min(dt / calm, 1.0f);
+    if (calm < kCalm) return;
+    calm = 0;
+    if (have && passed < 10.0f) {
+      if (turned < 0.35f && passed < 1.5f) return;
+      Learn();
+    }
+    have = true;
+    last = mean;
+    q = {};
+    turned = passed = 0;
+    for (V3& l : lasted) l = {};
+  }
+
+ private:
+  Quat q;
+  V3 before, last, mean, lasted[3];
+  float calm = 0, turned = 0, passed = 0, a[3][3]{}, b[3]{};
+  bool have = false;
+  void Learn() {
+    const V3 y = mean - Back(q, last);
+    V3 g[3];
+    for (int i = 0; i < 3; ++i) g[i] = Back(q, Cross(last, lasted[i])) * -1.0f;
+    const float s = 0.012f + 0.004f * turned, off = Norm(y - g[0] * bias.x - g[1] * bias.y - g[2] * bias.z);
+    const float w = 1.0f / (s * s) * std::min(1.0f, 3.0f * s / std::max(off, 1e-6f)), fade = std::exp(-passed / kMemory);
+    for (int i = 0; i < 3; ++i) {
+      for (int j = 0; j < 3; ++j) a[i][j] = a[i][j] * fade + w * Dot(g[i], g[j]);
+      b[i] = b[i] * fade + w * Dot(g[i], y);
+    }
+    const float p = 1.0f / (kGuess * kGuess);
+    const V3 m[3] = {{a[0][0] + p, a[0][1], a[0][2]}, {a[1][0], a[1][1] + p, a[1][2]}, {a[2][0], a[2][1], a[2][2] + p}}, r{b[0], b[1], b[2]};
+    const V3 c0 = Cross(m[1], m[2]), c1 = Cross(m[2], m[0]), c2 = Cross(m[0], m[1]);
+    bias = (c0 * r.x + c1 * r.y + c2 * r.z) * (1.0f / Dot(m[0], c0));
+    ++seen;
+  }
+};
+
 class Estimator {
  public:
   Quat q;               // hand -> room
@@ -266,6 +355,12 @@ class Estimator {
   V3 velocity;          // m/s
   float seconds = 0;
   Level level;
+  Drift drift;
+#ifdef WUHU_TUNING
+  bool useDrift = true;
+#else
+  static constexpr bool useDrift = true;
+#endif
 
   // One sample: `rate` as measured, `acc` as libnx gives it. Returns the rate without the bias.
   void Update(V3 rate, V3 acc, float dt) {
@@ -275,7 +370,9 @@ class Estimator {
       Begin(force - offset);
       if (level.Sure()) SetDiagonal(kO, 0.01f), known = true;
     }
-    const V3 plain = rate - bias, scale = level.Gain();
+    const V3 scale = level.Gain(), calm = Zeroed(rate, rate - bias);
+    drift.Update({calm.x * scale.x, calm.y * scale.y, calm.z * scale.z}, rate, force - level.offset, level.Sure(), dt);
+    const V3 plain = Settled(rate);
     const V3 w{plain.x * scale.x, plain.y * scale.y, plain.z * scale.z};
     const V3 before = seconds > 0 ? lastRate : w, plainBefore = seconds > 0 ? lastPlain : plain;
     lastPlain = plain;
@@ -309,6 +406,7 @@ class Estimator {
     busy = std::max(Norm(w), busy * (1.0f - std::min(dt * 6.0f, 1.0f)));
     if (busy < kEasy) Gather(force, dt);
     level.Update(plain, force, Turned((plain + plainBefore) * (0.5f * dt) + Cross(plainBefore, plain) * (dt * dt / 12.0f)), dt);
+    if (doubted) Doubt(plain, force, dt, plainBefore);
     if (level.dropped && known) {
       known = false;
       offset = {};
@@ -318,12 +416,22 @@ class Estimator {
     else if (level.fresh && !faulty) Upright();
     if (window >= kWindow) Correct();
   }
+  // `level` is from another evening. The console may have been calibrated since, and held in one way a wrong zero can still
+  // read 1 g. So the sensor is learnt from nothing beside it, and what is learnt now wins if the two do not agree.
+  void Remember(const Level& kept) { level = kept, rival = {}, doubted = true; }
+  bool Proven() const { return !doubted; }
   V3 Up() const { return Back(q, {0, 0, 1}); }
   // How it really turns: without the rest rate, and with the gain as far as that is known.
   V3 Rate(V3 raw) const {
-    const V3 r = raw - bias, g = level.Gain();
+    const V3 r = Settled(raw), g = level.Gain();
     return {r.x * g.x, r.y * g.y, r.z * g.z};
   }
+  // An exact 0 is the console saying "it lies still", with the bias already gone. Taking the bias off again would turn a
+  // Joy-Con on a table backwards, by its whole rest rate.
+  V3 Settled(V3 raw) const {
+    return Zeroed(raw, raw - bias - (useDrift ? drift.bias * Drift::Share(raw) : V3{}));
+  }
+  static V3 Zeroed(V3 raw, V3 r) { return {raw.x == 0 ? 0 : r.x, raw.y == 0 ? 0 : r.y, raw.z == 0 ? 0 : r.z}; }
   // What the accelerometer says without its own error, as far as that is known.
   V3 Force(V3 force) const { return force - (level.Sure() ? level.offset : offset); }
 
@@ -335,6 +443,12 @@ class Estimator {
     for (int i = 0; i < 3; ++i) Scalar(kB + i, z[i], sigma * sigma);
     Apply();
     certain = bias;
+    drift = {};  // it was guessed from movements; this is the sensor's own word
+  }
+  // The rest rate of an earlier evening: a start, until the Joy-Con lies still again. A sensor changes a little with its warmth.
+  void RememberBias(V3 rate) {
+    bias = certain = rate;
+    SetDiagonal(kB, 0.003f);
   }
   float BiasDoubt() const { return std::sqrt(std::max({p[kB][kB], p[kB + 1][kB + 1], p[kB + 2][kB + 2]})); }
   float OffsetDoubt() const { return std::sqrt(std::max({p[kO][kO], p[kO + 1][kO + 1], p[kO + 2][kO + 2]})); }
@@ -360,6 +474,14 @@ class Estimator {
   WUHU_TUNED float kArm = 1.0f;       // m: a swing's speed by its rate
   WUHU_TUNED float kClipped = 25.0f;  // g
   bool known = false;
+  Level rival;
+  bool doubted = false;
+  void Doubt(V3 plain, V3 force, float dt, V3 before) {
+    rival.Update(plain, force, Turned((plain + before) * (0.5f * dt) + Cross(before, plain) * (dt * dt / 12.0f)), dt);
+    if (!rival.fresh || !rival.Sure()) return;
+    doubted = false;
+    if (Norm(rival.offset - level.offset) > 0.08f) level = rival;
+  }
   // The sensor's error is known: from here on it is a constant. The hand is calm at this moment, so "down" is what it reads.
   void Known() {
     offset = level.offset;
@@ -492,7 +614,7 @@ class Estimator {
     const float off = std::fabs(n - 1.0f);
     if (n > 0.2f) q = Between(force * (1.0f / n), {0, 0, 1});
     SetDiagonal(kT, 0.15f + std::min(off, 1.0f));
-    SetDiagonal(kB, kFirstBias);
+    if (Norm(certain) == 0) SetDiagonal(kB, kFirstBias);
     SetDiagonal(kO, kFirstOffset);
     SetDiagonal(kV, 0.5f);
   }
@@ -626,6 +748,7 @@ struct Rest {
   bool ready = false;  // for one sample; the caller may still ask the system before it is used
   float still = 0;     // s
   uint32_t times = 0;  // measurements so far
+  uint32_t masked = 0;  // times it lay still, but the console had put 0 in the place of the rate
   void Update(V3 r, V3 acc, float dt) {
     ready = false;
     slow = slow + (r - slow) * std::min(dt * 3.0f, 1.0f);
@@ -634,7 +757,11 @@ struct Rest {
       still = 0;
       return;
     }
-    if (still == 0) mean = r, meanAcc = acc, soft = r, first = second = {}, firstTime = secondTime = 0;
+    if (still == 0) mean = r, meanAcc = acc, soft = r, first = second = {}, firstTime = secondTime = 0, zeros = samples = 0;
+    // No gyro reads exactly 0 on an axis again and again. That is the console's own correction, and says nothing about the rate
+    // the sensor has as soon as it moves. Up to 2.2 it was taken for a perfect measurement: "no drift", and very sure of it.
+    ++samples;
+    if (r.x == 0 || r.y == 0 || r.z == 0) ++zeros;
     still += dt;
     const float k = std::min(dt / still, 1.0f);
     mean = mean + (r - mean) * k;
@@ -644,6 +771,10 @@ struct Rest {
     if (still < kLong) return;
     still = 0;
     if (firstTime <= 0 || secondTime <= 0 || Norm(first * (1.0f / firstTime) - second * (1.0f / secondTime)) > kTilt) return;
+    if (zeros * 10 > samples) {
+      ++masked;
+      return;
+    }
     found = mean;
     ready = true;
     ++times;
@@ -652,6 +783,7 @@ struct Rest {
  private:
   V3 mean, meanAcc, soft, first, second;
   float firstTime = 0, secondTime = 0;
+  int zeros = 0, samples = 0;
 };
 
 // What the rest of the program sees: one per Joy-Con.
@@ -686,6 +818,8 @@ struct Tracker {
   }
   // The same Joy-Con as before, attached anew.
   void Know(const Level& learnt, bool other = false) { filter.level = learnt.Kept(other); }
+  // What an earlier evening learnt of this Joy-Con. While it plays already, the filter takes it over at the next calm moment.
+  void Remember(const Level& kept) { filter.Remember(kept); }
   Quat Attitude() const { return filter.q; }
   V3 Up() const { return Back(filter.q, {0, 0, 1}); }
   // The attitude `ahead` seconds from the last sample, by the rate and by how it changes: a hand is quick to speed up and
@@ -719,7 +853,7 @@ struct Learnt {
   uint64_t clock = 0;
   // `kind`: which hand's Joy-Con, or another controller. Both only have to tell controllers apart.
   void Keep(uint32_t player, uint32_t kind, const Tracker& t) {
-    if (!t.filter.level.Sure()) return;
+    if (!t.filter.level.Sure() || !t.filter.Proven()) return;
     Entry* at = &entries[0];
     for (Entry& e : entries) {
       if (e.when != 0 && e.player == player && e.kind == kind) { at = &e; break; }

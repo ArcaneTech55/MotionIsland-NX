@@ -21,20 +21,20 @@ struct SampleAge {
   float Age(double now) const { return started ? static_cast<float>(std::clamp(now - device - least, 0.0, 0.030)) : 0.0f; }
 };
 
-// One low-pass that opens with the speed of the hand: a hand that stands gives a pointer that stands, and one that moves
-// is followed at once. The speed is averaged over a tremble, because a tremble goes nowhere; a sudden start sticks out of
-// the player's usual tremble and does not wait for the average.
-struct Steady {
-  float x = 0, y = 0;
-  bool on = false;
+// How fast the hand means to turn. The speed is averaged over a tremble, because a tremble goes nowhere; a sudden start
+// sticks out of the player's usual tremble and does not wait for the average.
+struct Intent {
   fusion::V3 mid{}, meant{};  // rad/s, the rate averaged once and twice
   float tremble = 0.02f;      // rad/s, how strong it usually is
   static constexpr float kMean = 5.0f;    // Hz, of the average
-  static constexpr float kStill = 1.2f;   // Hz, for a hand at rest
+  static constexpr float kStill = 0.6f;   // Hz, for a hand at rest
   static constexpr float kOpen = 140.0f;  // Hz for every rad/s
+  static constexpr float kKnee = 0.08f;   // rad/s: below it a hand that is held still only sways
   static constexpr float kOut = 3.5f;     // times the usual tremble
   static float Share(float hz, float dt) { return 1.0f - std::exp(-6.2831853f * hz * dt); }
-  // How fast the hand means to turn, rad/s.
+  // How much of the way to go with this sample. There is no dead zone: what is shown always arrives, and in a slow, steady
+  // aim it is never more than about 0.16 degrees behind, at any speed.
+  static float Follow(float flow, float dt) { return Share(kStill + kOpen * flow * flow / (flow + kKnee), dt); }
   float Flow(fusion::V3 rate, float dt) {
     const float k = Share(kMean, dt);
     mid = mid + (rate - mid) * k;
@@ -43,11 +43,41 @@ struct Steady {
     if (slow < 0.12f) tremble += (std::min(fusion::Norm(rate - meant), 0.25f) - tremble) * std::min(dt * 2.0f, 1.0f);
     return std::max(slow, fusion::Norm(rate) - kOut * tremble);
   }
+};
+
+// The pointer: a hand that stands gives a pointer that stands, and one that moves is followed at once.
+struct Steady : Intent {
+  float x = 0, y = 0;
+  bool on = false;
   void Update(float toX, float toY, float flow, float dt) {
-    const float k = on ? Share(kStill + kOpen * flow, dt) : 1.0f;
+    const float k = on ? Follow(flow, dt) : 1.0f;
     x += (toX - x) * k;
     y += (toY - y) * k;
     on = true;
+  }
+};
+
+// The same for what the hand holds in the game: a sword, a paddle, a club. It has nothing to do with the pointer, and only
+// the direction that is shown goes through it. The rate and the acceleration, by which a game judges a swing, do not.
+struct Hold : Intent {
+  static constexpr float kFar = 0.026f;  // rad, 1.5 degrees: never further from the hand than this
+  fusion::Quat q;
+  bool on = false;
+  const fusion::Quat& Update(const fusion::Tracker& t, float ahead, float dt) {
+    const float flow = Flow(t.rate, dt);
+    // The age of a report is another one every frame. Bringing a tremble forward by it would make the tremble larger.
+    const fusion::Quat to = t.Ahead(ahead * std::min(flow * 10.0f, 1.0f), dt, 0.5f);
+    if (!on || dt > 0.02f) {
+      on = true;
+      return q = to;
+    }
+    fusion::Quat way = fusion::Conj(q) * to;
+    if (way.w < 0) way = {-way.w, -way.x, -way.y, -way.z};
+    const fusion::V3 half{way.x, way.y, way.z};
+    const float n = fusion::Norm(half), far = 2.0f * std::atan2(n, way.w);
+    if (far < 1e-6f) return q;
+    const float left = std::min(far * (1.0f - Follow(flow, dt)), kFar);  // what stays behind
+    return q = fusion::Unit(to * fusion::Turned(half * (-left / n)));
   }
 };
 

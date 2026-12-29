@@ -35,7 +35,7 @@ struct Lab {
   HidSixAxisSensorHandle handle{};
   bool started = false, right = false;
   u32 style = 0;
-  int npad = HidNpadIdType_No1, drift = 1;  // the games' own choice
+  int npad = HidNpadIdType_No1, drift = 0;  // the games' own choice
   s64 last = -1;
   fusion::Tracker tracker;
   pointing::SampleAge age;
@@ -165,7 +165,7 @@ struct Lab {
     results[test] = text;
     if (++test > 2) {
       test = -1;
-      drift = 1;
+      drift = 0;
       mkdir(kFolder, 0777);
       if (std::FILE* f = std::fopen((std::string(kFolder) + "/table-test.txt").c_str(), "a")) {
         std::fprintf(f, "%s Joy-Con\n%s\n%s\n%s\n", right ? "right" : "left", results[0].c_str(), results[1].c_str(), results[2].c_str());
