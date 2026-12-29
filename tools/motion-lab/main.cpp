@@ -1,8 +1,8 @@
-// WuhuMotion Lab: shows and records what a Joy-Con really reports, for the questions a PC cannot answer:
+// MotionIsland Lab: shows and records what a Joy-Con really reports, for the questions a PC cannot answer:
 //   - how far the gyro drifts with each of the system's own drift corrections, and next to the system's own fusion;
 //   - whether the rest test of the games takes a hand for a table, or a table for a hand.
 // Same headers as the games (source/motion). No game code, no game data.
-// Copyright (C) 2026 WuhuMotion NX contributors. GPL-3.0-only.
+// Copyright (C) 2026 MotionIsland NX contributors. GPL-3.0-only.
 #include <switch.h>
 #include <cstdarg>
 #include <cstdio>
@@ -16,7 +16,7 @@
 
 namespace {
 constexpr float kTau = 6.28318531f, kDegrees = 57.29578f;
-constexpr const char* kFolder = "sdmc:/switch/wuhumotion-lab";
+constexpr const char* kFolder = "sdmc:/switch/motionisland-lab";
 const char* const kDrift[3] = {"loose", "standard", "tight"};
 
 inline double Now() { return armTicksToNs(armGetSystemTick()) * 1e-9; }
@@ -146,7 +146,7 @@ struct Lab {
     while (records < 99 && access(path, F_OK) == 0);
     record = std::fopen(path, "w");
     if (record)
-      std::fprintf(record, "# WuhuMotion Lab. s: time,number,dt,attributes,gyro xyz (turns/s),acc xyz (g),our quaternion wxyz,the system's direction (9)\n"
+      std::fprintf(record, "# MotionIsland Lab. s: time,number,dt,attributes,gyro xyz (turns/s),acc xyz (g),our quaternion wxyz,the system's direction (9)\n"
                            "# system drift correction: %s\n",
                    kDrift[drift]);
   }
@@ -198,7 +198,7 @@ struct Lab {
   }
   void Draw() {
     consoleClear();
-    At(1, 1, "WuhuMotion Lab    %s Joy-Con    + leaves", started ? right ? "right" : "left / other" : "no");
+    At(1, 1, "MotionIsland Lab    %s Joy-Con    + leaves", started ? right ? "right" : "left / other" : "no");
     At(2, 1, "Stick click: centre   X: system drift correction (%s)   Y: %s", kDrift[drift], record ? "STOP RECORDING" : "record");
     At(3, 1, "Minus: table test, 60 s");
     const fusion::V3 b = tracker.bias * kDegrees, off = tracker.filter.offset;

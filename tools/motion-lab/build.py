@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build wuhumotion-lab.nro: the Joy-Con test. No game file is needed.
+"""Build motionisland-lab.nro: the Joy-Con test. No game file is needed.
 
     build.py [out.nro]                 with devkitPro (devkitA64, libnx) in %DEVKITPRO% or C:/devkitPro
     build_nx.py lab <out.nro>          with the clang and libraries the game build unpacks (calls this with --kartpad)
@@ -19,7 +19,7 @@ def main():
     tools = Path(args[1]) if args[:1] == ["--kartpad"] else None
     if tools:
         args = args[2:]
-    out = Path(args[0] if args else "wuhumotion-lab.nro").resolve()
+    out = Path(args[0] if args else "motionisland-lab.nro").resolve()
     dkp = tools / "devkitpro" if tools else Path(os.environ.get("DEVKITPRO", "C:/devkitPro"))
     if str(dkp).startswith(("/opt", "\\opt")) and os.name == "nt":
         dkp = Path("C:/devkitPro")
@@ -43,7 +43,7 @@ def main():
         subprocess.run([str(link), f"-specs={(dkp / 'libnx/switch.specs').as_posix()}", *arch, "-o", str(elf), str(obj),
                         f"-L{(dkp / 'libnx/lib').as_posix()}", "-lnx", "-lm"], check=True, env=env)
         bin_ = dkp / "tools/bin"
-        subprocess.run([str(bin_ / f"nacptool{exe}"), "--create", "WuhuMotion Lab", "WuhuMotion NX", VERSION, str(nacp)], check=True)
+        subprocess.run([str(bin_ / f"nacptool{exe}"), "--create", "MotionIsland Lab", "MotionIsland NX", VERSION, str(nacp)], check=True)
         icon = dkp / "libnx/default_icon.jpg"
         subprocess.run([str(bin_ / f"elf2nro{exe}"), str(elf), str(out), f"--nacp={nacp}", *([f"--icon={icon}"] if icon.is_file() else [])], check=True)
     print(f"{out}: {out.stat().st_size} bytes")

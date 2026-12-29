@@ -4,7 +4,7 @@
     build_nx.py tools                      unpack the KartPadNX tools and toolkit, fetch devkitPro's files
     build_nx.py <sports|resort> [step]     stage, translate, configure, compile: from that step to the end
     build_nx.py launcher <assets> <nro>    the launcher (no game code in it)
-    build_nx.py lab <nro>                  WuhuMotion Lab, the Joy-Con test (no game code in it)
+    build_nx.py lab <nro>                  MotionIsland Lab, the Joy-Con test (no game code in it)
 
 Same steps and options as the projects' scripts/build_switch.sh, without Git Bash, an installed
 devkitPro or a Mario Kart disc (rekey_saved.py uses the saved address map). The output holds

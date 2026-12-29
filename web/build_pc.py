@@ -76,7 +76,7 @@ def download(url, dest, size=0, kind=None, digest=None):
         have = part.stat().st_size if part.exists() else 0
         try:
             if not (size and have == size):
-                request = urllib.request.Request(url, headers={"User-Agent": "wuhumotion-nx", **({"Range": f"bytes={have}-"} if have else {})})
+                request = urllib.request.Request(url, headers={"User-Agent": "motionisland-nx", **({"Range": f"bytes={have}-"} if have else {})})
                 with urllib.request.urlopen(request, timeout=60) as r:
                     resumed = r.status == 206
                     total = int(r.headers.get("Content-Length") or 0) + (have if resumed else 0)
