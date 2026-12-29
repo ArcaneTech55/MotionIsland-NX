@@ -25,7 +25,7 @@ Found in the code and in logs recorded on the console with earlier versions:
 1. **Joy-Con accelerometers are not perfect.** One of the logged Joy-Cons reads 0.8 to 3.5 g lying still, another 0.90 g. Every version so
    far took the reading for the truth, so "down" was wrong by degrees, and with it the axis every turn was measured about.
 2. **Two drift corrections ran one after the other.** The system's own (`Standard` by default) can take a slow turn for drift before the
-   game sees it. 1.6 set it to `Loose`, 1.7 is back at `Standard`, because it no longer learns drift in the hand itself. What each mode does is not documented; see
+   game sees it. 1.6 set it to `Loose`, 1.7 went back to `Standard`, because it no longer learnt drift in the hand itself, and 2.4 uses `Loose` again (see `Rest`). What each mode does is not documented; see
    [HARDWARE-TESTS.md](HARDWARE-TESTS.md).
 3. **Samples were treated as if they were new.** They arrive in packets, up to 15 ms old, with another age in every frame. In a fast cut
    that is several degrees, and while aiming it is jitter that no filter can remove without adding lag.
@@ -73,13 +73,19 @@ on them. The system's own fusion cannot be simulated. WuhuMotion Lab shows and r
 - A hand cannot keep accelerating: over time its velocity stays small. That turns the accelerometer into a gravity reference **during**
   movement. The faster the hand turns, the less it counts.
 - The console reports at most 7 g and 5 turns a second on an axis. A sensor at that limit says little, and is trusted accordingly.
-- This reference may not touch the heading, which gravity cannot show, nor the gyro's drift. Drift is measured at rest and nowhere else, so no
-  way of moving the hand is ever taken for a sensor error. 1.9 corrected a little of it by gravity.
+- This reference may not touch the heading, which gravity cannot show, nor the gyro's drift. That is measured at rest. What is left of it about the level axes, `Drift`
+  learns from how gravity turned between two calm moments; about the vertical nothing in play tells it.
 - `Solve` collects calm moments in different poses and solves gravity and offset directly. It is for badly calibrated sensors.
 
 `Rest` measures drift, and only when the Joy-Con lies still: for 1.5 s the rate is below 5 °/s, hardly noisy, does not sway, gravity does not
 tilt by 0.13 degrees, and the system agrees (`hidIsSixAxisSensorAtRest`). Simulated hands, however steady, never passed in ten minutes for
 each case; on a table it takes 1.5 s and is right to 0.013 °/s.
+
+Up to 2.2 this measured nothing: with the console's `Standard` correction a Joy-Con that lies still reads exactly 0, and its real rate only comes back
+when it moves. An exact 0 is therefore no measurement now, and the games ask the console for `Loose`. With a rate that was measured, `Drift` starts anew.
+
+`joycon_memory.h` keeps the rest rate, the accelerometer's zero and the gyro's gain of every Joy-Con in `calibration.cfg`. A rest rate counts only for the
+correction mode it was measured in. A background thread reads and writes the file; the game never waits for it.
 
 `Level` finds what the console's calibration left over: the accelerometer's zero and the gyro's gain on each axis. Every calm tenth of a second gives a
 pose in which the sensor must read 1 g, and two of them give a turn of gravity that must be the gyro's. Six unknowns, one sum of least squares. The zero
@@ -123,6 +129,9 @@ cannot lock at the edge of the screen.
 **Tremble.** A hand trembles 7 to 12 times a second. `Steady` is one low-pass that opens with the speed of the hand, averaged over a tremble,
 because a tremble goes nowhere. It learns how strong the tremble usually is; what clearly exceeds it opens the filter within one sample. The lead
 grows with the same speed, so a tremble is not led.
+
+**Sword and paddle.** `Hold` does the same to the attitude the hand is shown with, and never lets it be further than 1.5 degrees from the hand. The
+rates and accelerations that a game judges a swing by do not pass through it.
 
 **Ahead of the screen.** The pointer is led by 8 ms (25 in 1.7). More would hide more of a TV's delay, and overshoot when the hand stops:
 with a shaky hand in the simulation up to 21 pixels in 1.7, 9 now. `pointer_ahead` changes it.

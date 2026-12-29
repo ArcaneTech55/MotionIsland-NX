@@ -8,13 +8,17 @@ Results and recordings go to `/switch/wuhumotion-lab`. They hold sensor values o
 - [ ] **Accelerometers.** Each Joy-Con lying still in several poses: the first number should be 1.000 ± 0.05 g. If not, recalibrate it in System
       Settings, Controllers and Sensors, and look again.
 - [ ] **Drift modes.** Put the Joy-Con on a table and press Minus. After a minute it shows the drift left with the system's loose, standard and
-      tight correction. The games use standard; if another one is much better, set `gyro_zero_drift` (0 loose, 2 tight).
+      tight correction. The games use loose since 2.4; if another one is much better, set `gyro_zero_drift` (1 standard, 2 tight).
 - [ ] **The system's fusion.** Click the stick, swing for a minute, put the Joy-Con back exactly as it was: compare *ours* and *the system's*.
 - [ ] **Sensor age.** *Newest … ms old* should stay between 0 and 15. *Missed* should hardly grow.
 - [ ] **At rest.** *At rest* must say yes on a table and no in the hand, also a very steady one. The number of measurements must not grow in the hand.
 
 ## In the games
 
+- [ ] **New in 2.4, forward**: start a game, lay both Joy-Cons on a table for three seconds, then play Table Tennis for ten minutes. How often is a
+      stick click needed, compared with 2.2? The same with `gyro_zero_drift 1`. Please send `motion.txt` of both
+- [ ] **New in 2.4, stillness**: do sword, paddle and pointer stand still in a still hand? Do they follow a slow aim and a fast cut at once?
+- [ ] **New in 2.4, the next evening**: start the game again without laying anything down. Is it as good as before?
 - [ ] **New in 2.2, level**: after a few minutes of play, does the paddle lie flat when the Joy-Con does? Open and close the players menu: is it still right?
 - [ ] **New in 2.2, recentring**: how often is a stick click needed in ten minutes of Table Tennis, compared with 2.1?
 - [ ] **New in 2.2, Wii Sports boxing**: do left and right punches count alike, and does the boxer stand upright with calm fists? Do both dodges work?

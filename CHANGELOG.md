@@ -4,6 +4,28 @@ Versions 1.2 and later are this fork's. 1.1 and 1.0 are upstream's ([Sports Coll
 "PC" and "simulated" mean measured in the PC test build or in simulation. Unless a line says otherwise, nothing after 1.1 has been
 confirmed by measurements on a console.
 
+## Version 2.4, both games
+
+About forward turning away during play. There was no 2.3; what was made for it is in here. Numbers come from replaying one player's recordings.
+**The first point cannot be replayed**, because the recordings were made with the console's own correction. Only the console can show what it brings.
+
+- **The gyro's rest rate is measured for the first time.** The console's standard drift correction puts an exact 0 in the place of the rate of a Joy-Con
+  that lies still. In the recordings that was so in every still moment, 1757 of them, and in none was a real rate left. The games
+  took the 0 for a perfect measurement, "no drift", and trusted it, while in movement the sensor's own rate was back.
+  Whenever the same stance came back within seconds during play, forward had crept by 0.3 to 0.7 degrees a second in the middle, in three sessions to the
+  same side; between the rallies far less. The games now use the console's loose correction (`gyro_zero_drift` 0), and a forced 0 is no measurement any more.
+  What the loose mode does is not documented by Nintendo. If forward turns away faster than in 2.2, `gyro_zero_drift 1` brings the old mode back
+- **Every Joy-Con's own calibration is kept in `calibration.cfg`**: the gyro's rest rate, the accelerometer's zero and the gyro's gain. The file holds a hash of
+  the Joy-Con's address and these numbers. What is kept is only a start: a second learner that knows nothing of it runs beside it and replaces it
+  if the sensor reads otherwise. **Once, lay both Joy-Cons on a table for three seconds while a game runs**
+- **Drift about the level axes is also learnt in play**, from gravity between calm moments. In the session with the largest error the tilt after big movements went from 5.0
+  to 3.0 degrees, in the two others it stayed the same
+- **Sword and paddle stand still in a still hand.** In calm moments they move 20 to 40 % less from frame to frame. From 100 degrees a second on they are at most
+  0.01 degrees behind the hand, in slow aims 0.16. There is no dead zone. The swings the game judges are not touched by this
+- Wii Sports: a left Joy-Con that changes between Nunchuk and Wii Remote keeps the right level (the known fault of 2.2)
+- `motion.txt` shows how often a player recentred and how far off forward was, and each Joy-Con's rest rate
+- Tried and not used, because it did not hold in every session: learning the drift about the vertical from the player's stance
+
 ## Version 2.2, both games
 
 From about 100 minutes of one player's recordings on a console (Table Tennis, boxing, menus). The numbers below come from replaying those recordings;

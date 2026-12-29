@@ -16,7 +16,7 @@ processor. It is not an emulator. [What this fork adds](#upstream-and-this-fork)
 > your own disc. Do not share the NROs you build: they contain translated game code.
 
 > [!NOTE]
-> **Status of 2.2:** builds, and its motion code was checked by replaying recordings from a real Switch. How it plays has
+> **Status of 2.4:** builds, and its motion code was checked by replaying recordings from a real Switch. How it plays has
 > **not yet been confirmed on a Switch**. [docs/HARDWARE-TESTS.md](docs/HARDWARE-TESTS.md) lists what is open. Reports are welcome.
 
 ## Features
@@ -27,7 +27,8 @@ processor. It is not an emulator. [What this fork adds](#upstream-and-this-fork)
 - Every player has a filter, a centre and a recentring click of their own. Where someone stands, where the console stands and what the
   others do makes no difference
 - An error-state Kalman filter follows each Joy-Con's orientation, gyro drift **and accelerometer error** together
-- Gyro drift is measured while a Joy-Con verifiably lies still, and only then. A slow aim is never taken for drift
+- Gyro drift is measured while a Joy-Con verifiably lies still. A slow aim is never taken for drift. **Lay both Joy-Cons on a table for three
+  seconds once**, while a game runs: every Joy-Con's own calibration is kept in `calibration.cfg`
 - Sensors are read on a thread of their own every 4 ms, independent of the frame rate, and no sample is dropped or used twice
 - Direction and pointer are brought forward to the moment the game reads them, so the age of a radio packet does not show as lag or jitter
 - The pointer is a real ray through the screen's plane, from the gyro alone. No sensor bar is needed or supported. It tells the movement
@@ -132,7 +133,7 @@ direction is then forward for this player only.
 | `pointer_yaw`, `pointer_pitch` | 20, 14 | Degrees from the middle to the edge of the screen |
 | `pointer_ahead` | 8 | Milliseconds the pointer is shown ahead, 0 to 40 |
 | `players_menu` | 0 | 1 opens the players menu at every start, as up to 1.7 |
-| `gyro_zero_drift` | 1 | The system's own drift correction: 0 loose, 1 standard, 2 tight |
+| `gyro_zero_drift` | 0 | The system's own drift correction: 0 loose, 1 standard (up to 2.2), 2 tight |
 
 ## Architecture
 
