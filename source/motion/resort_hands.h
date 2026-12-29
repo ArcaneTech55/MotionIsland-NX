@@ -1,5 +1,5 @@
-// WuhuMotion NX: the hand of table tennis and swordplay in Wii Sports Resort (NTSC-U addresses).
-// Copyright (C) 2026 WuhuMotion NX contributors. GPL-3.0-only.
+// MotionIsland NX: the hand of table tennis and swordplay in Wii Sports Resort (NTSC-U addresses).
+// Copyright (C) 2026 MotionIsland NX contributors. GPL-3.0-only.
 //
 // Every other sport takes the direction KPAD's MotionPlus code gives it. These two (and the showdown) keep an
 // orientation of their own: once per sample 8037C7F4 turns it by the measured rate, for as long as the console's clock

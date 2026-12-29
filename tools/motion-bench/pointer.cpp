@@ -1,5 +1,5 @@
 // Pointer quality in pixels of a 1920x1080 picture: a simulated hand, a Joy-Con's samples and radio, 60 reads a second.
-// Copyright (C) 2026 WuhuMotion NX contributors. GPL-3.0-only.
+// Copyright (C) 2026 MotionIsland NX contributors. GPL-3.0-only.
 #include <cstdio>
 #include <cstdlib>
 #include <random>

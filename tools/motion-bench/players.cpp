@@ -1,5 +1,5 @@
 // Who is which player: every rule of source/motion/joycon_players.h, then random connecting and disconnecting.
-// Copyright (C) 2026 WuhuMotion NX contributors. GPL-3.0-only.
+// Copyright (C) 2026 MotionIsland NX contributors. GPL-3.0-only.
 #include <cstdio>
 #include <cstdlib>
 #include <random>

@@ -1,5 +1,5 @@
-// WuhuMotion NX: each Joy-Con's own calibration, kept from one evening to the next.
-// Copyright (C) 2026 WuhuMotion NX contributors. GPL-3.0-only.
+// MotionIsland NX: each Joy-Con's own calibration, kept from one evening to the next.
+// Copyright (C) 2026 MotionIsland NX contributors. GPL-3.0-only.
 //
 // The accelerometer's zero and the gyro's gain (fusion::Level) belong to the sensor and take minutes of play to learn. What
 // is kept is only a start: the filter goes on learning, and Estimator::Doubt throws it out if the sensor reads otherwise.

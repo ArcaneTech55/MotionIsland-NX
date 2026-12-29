@@ -1,5 +1,5 @@
-// WuhuMotion NX: when a sample was taken, and where the controller points on the screen.
-// Copyright (C) 2026 WuhuMotion NX contributors. GPL-3.0-only.
+// MotionIsland NX: when a sample was taken, and where the controller points on the screen.
+// Copyright (C) 2026 MotionIsland NX contributors. GPL-3.0-only.
 #pragma once
 #include "motion_fusion.h"
 

@@ -1,4 +1,4 @@
-// WuhuMotion NX motion benchmark. GPL-3.0-only. See README.md here.
+// MotionIsland NX motion benchmark. GPL-3.0-only. See README.md here.
 // Orientation filters side by side on simulated hands with the sensor errors real Joy-Cons show.
 #define WUHU_TUNING
 #define WUHU_TUNED static inline

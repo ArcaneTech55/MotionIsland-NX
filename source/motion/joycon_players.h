@@ -1,5 +1,5 @@
-// WuhuMotion NX: which controller belongs to which player. Rules only, no system calls, so a PC can test them.
-// Copyright (C) 2026 WuhuMotion NX contributors. GPL-3.0-only.
+// MotionIsland NX: which controller belongs to which player. Rules only, no system calls, so a PC can test them.
+// Copyright (C) 2026 MotionIsland NX contributors. GPL-3.0-only.
 //
 // - A right and a left Joy-Con are one player: the right one is the Wii Remote, the left one its Nunchuk. That holds for
 //   a pair the system made and for two that came one by one.

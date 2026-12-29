@@ -1,5 +1,5 @@
-// WuhuMotion NX: reads the console's list of a controller's motion reports without ever waiting for it.
-// Copyright (C) 2026 WuhuMotion NX contributors. GPL-3.0-only.
+// MotionIsland NX: reads the console's list of a controller's motion reports without ever waiting for it.
+// Copyright (C) 2026 MotionIsland NX contributors. GPL-3.0-only.
 #pragma once
 #include <algorithm>
 #include <cstddef>

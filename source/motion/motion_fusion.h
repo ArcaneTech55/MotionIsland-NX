@@ -1,5 +1,5 @@
-// WuhuMotion NX: orientation of a Joy-Con from its gyro and accelerometer.
-// Copyright (C) 2026 WuhuMotion NX contributors. GPL-3.0-only.
+// MotionIsland NX: orientation of a Joy-Con from its gyro and accelerometer.
+// Copyright (C) 2026 MotionIsland NX contributors. GPL-3.0-only.
 //
 // Sensor frame (libnx): x right, y the tip, z out of the button face; lying face up the accelerometer reads -1 g on z.
 // Rates in rad/s, acceleration in g. The room's z is up.

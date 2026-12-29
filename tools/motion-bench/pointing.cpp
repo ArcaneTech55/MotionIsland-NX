@@ -1,4 +1,4 @@
-// WuhuMotion NX motion benchmark. GPL-3.0-only. See README.md here.
+// MotionIsland NX motion benchmark. GPL-3.0-only. See README.md here.
 #include "motion_pointing.h"
 #define fusion fusion15
 #define input input15
