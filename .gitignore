@@ -28,4 +28,3 @@ __pycache__/
 /tools/motion-bench/.cache/
 /tools/motion-bench/results.txt
 /source/*/projects/*/address_map.last_run.csv
-/source/tooling/pgo/

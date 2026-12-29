@@ -1,30 +1,27 @@
 # Changelog
 
-Versions 1.2 and later are this fork's. 1.1 and 1.0 are upstream's ([Sports Collection NX](https://github.com/youlaX/sports-collection-nx)).
+Versions 1.2 and later are MotionIsland NX. For what came before it see [NOTICE.md](NOTICE.md). Up to 2.2 the project was called WuhuMotion NX.
 "PC" and "simulated" mean measured in the PC test build or in simulation. Unless a line says otherwise, nothing after 1.1 has been
 confirmed by measurements on a console.
 
 ## Version 2.4, both games
 
-About forward turning away during play. There was no 2.3; what was made for it is in here. Numbers come from replaying one player's recordings.
-**The first point cannot be replayed**, because the recordings were made with the console's own correction. Only the console can show what it brings.
+The one where "forward" is supposed to stay forward. There was no 2.3, everything from it is in here.
 
-- **The gyro's rest rate is measured for the first time.** The console's standard drift correction puts an exact 0 in the place of the rate of a Joy-Con
-  that lies still. In the recordings that was so in every still moment, 1757 of them, and in none was a real rate left. The games
-  took the 0 for a perfect measurement, "no drift", and trusted it, while in movement the sensor's own rate was back.
-  Whenever the same stance came back within seconds during play, forward had crept by 0.3 to 0.7 degrees a second in the middle, in three sessions to the
-  same side; between the rallies far less. The games now use the console's loose correction (`gyro_zero_drift` 0), and a forced 0 is no measurement any more.
-  What the loose mode does is not documented by Nintendo. If forward turns away faster than in 2.2, `gyro_zero_drift 1` brings the old mode back
-- **Every Joy-Con's own calibration is kept in `calibration.cfg`**: the gyro's rest rate, the accelerometer's zero and the gyro's gain. The file holds a hash of
-  the Joy-Con's address and these numbers. What is kept is only a start: a second learner that knows nothing of it runs beside it and replaces it
-  if the sensor reads otherwise. **Once, lay both Joy-Cons on a table for three seconds while a game runs**
-- **Drift about the level axes is also learnt in play**, from gravity between calm moments. In the session with the largest error the tilt after big movements went from 5.0
-  to 3.0 degrees, in the two others it stayed the same
-- **Sword and paddle stand still in a still hand.** In calm moments they move 20 to 40 % less from frame to frame. From 100 degrees a second on they are at most
-  0.01 degrees behind the hand, in slow aims 0.16. There is no dead zone. The swings the game judges are not touched by this
-- Wii Sports: a left Joy-Con that changes between Nunchuk and Wii Remote keeps the right level (the known fault of 2.2)
-- `motion.txt` shows how often a player recentred and how far off forward was, and each Joy-Con's rest rate
-- Tried and not used, because it did not hold in every session: learning the drift about the vertical from the player's stance
+- **Drift finally gets measured.** Lay a Joy-Con down and the Switch says it's turning at exactly 0. The games believed that and thought "no drift". It
+  happened in all 1,757 still moments in the recordings, while "forward" crept 0.3 to 0.7 degrees a second during play. An exact 0 doesn't count any more, and
+  the games use the Switch's loose correction. Worse than 2.2 for you? `gyro_zero_drift 1` brings the old way back
+- **It remembers your Joy-Cons.** Drift, gyro and accelerometer errors are saved in `calibration.cfg`, for each Joy-Con. If a sensor changes, the saved values get
+  replaced. **Do this once: lay both Joy-Cons on a table for three seconds while a game runs**
+- **Swords and paddles hold still when you do.** They shake 20 to 40 % less in a calm hand, without a dead zone. Fast swings are at most 0.01 degrees behind
+- **Less tilt after big swings:** from 5.0 to 3.0 degrees in the worst recording. In the other two it stayed the same
+- **Wii Sports:** splitting or joining a pair doesn't mess up the left Joy-Con's level any more
+- **`motion.txt`** now shows how often you recentred, how far off "forward" was, and each Joy-Con's drift
+- **New name:** WuhuMotion NX is now MotionIsland NX. `Build-WuhuMotion.cmd` became `Build-MotionIsland.cmd`, and the Lab writes to `/switch/motionisland-lab`
+- **Tried and thrown out:** guessing drift from how you stand. It didn't work in every session
+
+**Not proven yet:** these numbers come from replaying recordings. The drift fix can't be tested that way, because the recordings used the old mode. It feels good on a real
+Switch, but nobody has measured it there.
 
 ## Version 2.2, both games
 

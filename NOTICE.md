@@ -2,7 +2,7 @@
 
 This repository is licensed under the GNU General Public License, version 3 (`LICENSE`).
 
-It is a modified version of [Sports Collection NX](https://github.com/youlaX/sports-collection-nx), forked at commit `3b15c81` and changed
+It is a modified version of [Sports Collection NX](https://github.com/youlaX/sports-collection-nx), started from its commit `3b15c81` and changed
 from 2026-12-20 on. The commit history shows every change.
 
 | Part | Origin | Licence |
@@ -13,8 +13,11 @@ from 2026-12-20 on. The commit history shows every change.
 | Joy-Con axis conversion | Follows nezumiiruka | GPLv2 or later |
 | `source/sd/*/font_*.bin` | Dolphin Emulator's free replacement fonts | See the Dolphin project |
 | `launcher/fonts/Nunito-*.ttf` | The Nunito Project Authors | SIL Open Font License 1.1 (`launcher/fonts/OFL-Nunito.txt`) |
-| `source/motion`, `tools/motion-lab`, `tools/motion-bench`, versions 1.2 and later | WuhuMotion NX contributors | GPLv3 |
+| `source/motion`, `tools/motion-lab`, `tools/motion-bench`, versions 1.2 and later | MotionIsland NX contributors | GPLv3 |
 | `source/tooling/mii` | Written for this project. The layout of the Wii's file follows the documentation in [SMGCommunity/Petari](https://github.com/SMGCommunity/Petari) | GPLv3 |
+| `docs/images` | Photos: `joycons.jpg` from [rawpixel](https://www.rawpixel.com/image/6113825/photo-image-background-aesthetic-public-domain), `dock.jpg` by [bfishadow](https://commons.wikimedia.org/w/index.php?curid=128196663), `joycon-side.jpg` by [ShyAndroid](https://commons.wikimedia.org/w/index.php?curid=159530182), all cropped | CC0, CC BY 2.0, CC0 |
+| `docs/images/icon.png` | [Wii Sports icon](https://www.steamgriddb.com/icon/112356) by SynergyPS3 on SteamGridDB, unchanged | Belongs to its maker, the Wii Sports logo to Nintendo. We found no stated licence; not covered by the GPL |
+| `docs/images/game-*.jpg` | Screenshots of the games running in this project, cropped | The games and their art belong to Nintendo; not covered by the GPL |
 | Launcher pictures and tune | Made for this project | GPLv3 |
 
 ## Inside the online installer
@@ -41,6 +44,6 @@ link, and [web/README.md](web/README.md) says how they were compiled.
 
 `tools/motion-bench/run.py` downloads [Fusion](https://github.com/xioTechnologies/Fusion) and
 [GamepadMotionHelpers](https://github.com/JibbSmart/GamepadMotionHelpers) (both MIT) to compare with. Neither is part of the games.
-`wuhumotion-lab.nro` is linked with [libnx](https://github.com/switchbrew/libnx) (ISC) and newlib.
+`motionisland-lab.nro` is linked with [libnx](https://github.com/switchbrew/libnx) (ISC) and newlib.
 
 No Nintendo code, data, artwork or music is included.
