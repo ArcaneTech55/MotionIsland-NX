@@ -1,9 +1,18 @@
-# WiiSportsResort-NX
+# Wii Sports Resort
 
-Wii Sports Resort nativo en Nintendo Switch. Usa recompilación estática de WiiCompiled sobre la capa de Switch de KartPadNX, y sigue el mismo camino que el port de Wii Sports (`../WiiSports-NX`).
+This folder holds what only *Wii Sports Resort* needs: its controllers, its faster native routines, its menus and its address map. Everything both games share is in
+[`source/motion`](../motion) and [`source/tooling`](../tooling).
 
-Disco: el pack USA «Wii Sports + Wii Sports Resort» (`SP2E01`) o Resort PAL (`RZTP01`). Cada uno usa su propio volcado.
+You need your own American disc with both games on it (`SP2E01`). [Build it yourself, and change it](../../docs/BUILDING.md) has the steps.
 
-**Esta carpeta no lleva código ni datos de Nintendo.** `work/`, `out/` y `out-switch/` son locales: nunca se suben a un repo ni se publican, y tampoco el DOL ni la NRO.
+| Folder | What's in it |
+|---|---|
+| `platform/switch/` | Joy-Cons, players menu, update check, loading and native routines |
+| `projects/wsr/` | Address map and function names |
+| `scripts/` | Preparing the game for the translator, and helper scripts |
+| `deko/` | Shaders recorded on a Switch, so they're ready from the first start |
 
-Créditos y licencias: WiiCompiled y ResortCompiled (GPLv3), KartPadNX con permiso de Kawaii (con crédito) y Aurora (MIT).
+**No game code or data belongs in here.** `work/`, `out/` and `out-switch/` stay on your PC, and so do the DOL and the finished NRO.
+
+Built with [WiiCompiled](https://github.com/patchzyy/Wiicompiled) and [ResortCompiled](https://github.com/redluigi323/ResortCompiled) (GPLv3),
+[KartPadNX](https://github.com/KawaiiBunga/KartPadNX) (with KawaiiBunga's permission) and [Aurora](https://github.com/encounter/aurora) (MIT).

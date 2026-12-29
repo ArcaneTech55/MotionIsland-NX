@@ -103,42 +103,42 @@ for lo, hi, o in TEXT:
                         if 0xCC000000 <= a < 0xCC008000 or 0xCD000000 <= a < 0xCD810000:
                             found[func_of(lo + k * 4)].add(a)
 
-out = ["# Auditoría estática", ""]
-out.append(f"Funciones: {len(names)}. Alcanzables por llamada directa desde __start: {len(direct)}; "
-           f"con punteros en datos: {len(seen)}. Hooks activos: {len(hooks)}. Bloques desactivados: {len(disabled)}.\n")
+out = ["# Static audit", ""]
+out.append(f"Functions: {len(names)}. Reached by direct calls from __start: {len(direct)}; "
+           f"with pointers in data: {len(seen)}. Active hooks: {len(hooks)}. Disabled blocks: {len(disabled)}.\n")
 
-out.append("## A. Registros de hardware sin hook\n")
-out.append("| función | nombre | dispositivo | direct | alcanzable | llamadas | regs |\n|---|---|---|---|---|---|---|")
+out.append("## A. Hardware registers without a hook\n")
+out.append("| function | name | device | direct | reachable | calls | regs |\n|---|---|---|---|---|---|---|")
 un = [(f, v) for f, v in found.items() if f not in hooks]
 for f, v in sorted(un, key=lambda x: (f"{x[0] not in direct}", x[0])):
     devs = sorted({device(a) for a in v})
-    out.append(f"| {f:08x} | {names[f][:40]} | {','.join(devs)} | {'sí' if f in direct else ''} | {'sí' if f in seen else ''} | {callers[f]} | {' '.join(hex(a)[2:] for a in sorted(v)[:5])} |")
+    out.append(f"| {f:08x} | {names[f][:40]} | {','.join(devs)} | {'yes' if f in direct else ''} | {'yes' if f in seen else ''} | {callers[f]} | {' '.join(hex(a)[2:] for a in sorted(v)[:5])} |")
 
-out.append("\n## B. Hooks de Mario Kart desactivados\n")
+out.append("\n## B. Disabled Mario Kart hooks\n")
 mkw = {}
 for r in csv.DictReader(open(ROOT / "projects/wsr/address_map.csv")):
     mkw[int(r["mkw_addr"], 16)] = r["mkw_symbol"]
 for a, n, f in sorted(disabled, key=lambda x: x[2]):
     out.append(f"- {f}: `{n}` ({mkw.get(a, '?')} @ {a:08x})")
 
-out.append("\n## C. Coincidencias de baja confianza con hook activo\n")
+out.append("\n## C. Low-confidence matches with an active hook\n")
 rep = (ROOT / "work/reports/rekey.md").read_text(errors="replace")
 for score, ma, sym, wa in re.findall(r"\| ([0-9.]+) \| 0x([0-9A-F]{8}) \| `([^`]+)` \| 0x([0-9A-F]{8}) \|", rep):
     w = int(wa, 16)
     h = hooks.get(w)
     if float(score) < 0.8:
-        out.append(f"- {score} {sym} -> {wa} actual={names.get(w, '?')[:30]} hook={h or '-'} direct={'sí' if w in direct else 'no'}")
+        out.append(f"- {score} {sym} -> {wa} now={names.get(w, '?')[:30]} hook={h or '-'} direct={'yes' if w in direct else 'no'}")
 
-out.append("\n## D. Funciones de mandos en el juego\n")
+out.append("\n## D. Controller functions in the game\n")
 for f in starts:
     n = names[f]
     if re.search(r"WPAD|KPAD|WUD|PAD::|^PAD|SI[A-Z]", n) and f in hooks:
         out.append(f"- hook {f:08x} {n[:40]} -> {hooks[f]}")
 wp = [f for f in starts if re.search(r"WPAD|KPAD|WUD", names[f])]
-out.append(f"\nFunciones WPAD/KPAD/WUD con nombre: {len(wp)}; con hook: {sum(1 for f in wp if f in hooks)}.")
+out.append(f"\nNamed WPAD/KPAD/WUD functions: {len(wp)}; hooked: {sum(1 for f in wp if f in hooks)}.")
 for p in sorted((src / "hle/input").glob("*.cpp")):
     t = p.read_text(errors="replace")
-    out.append(f"- {p.name}: {t.count(chr(10))} líneas, {len(re.findall('PPC_NATIVE_OVERRIDE', t))} hooks")
+    out.append(f"- {p.name}: {t.count(chr(10))} lines, {len(re.findall('PPC_NATIVE_OVERRIDE', t))} hooks")
 
 (ROOT / "work/reports/audit.md").write_text("\n".join(out), encoding="utf8")
 print("\n".join(out))
