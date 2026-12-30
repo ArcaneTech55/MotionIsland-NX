@@ -90,7 +90,8 @@ struct Settings {
   // The console corrects the gyro's rest rate itself: 0 loosely, 1 its standard, 2 tightly. -1: as the motion in use wants it
   // (motion_engine.h), A 0 and B 1. controls.cfg gyro_zero_drift sets one for both.
   int zeroDrift = -1;
-  bool motionB = true;  // controls.cfg motion_b: which motion a player starts with; holding the stick in changes it
+  bool motionB = true;  // controls.cfg motion_b: which motion a player starts with
+  bool motionSwitch = false;  // controls.cfg motion_switch: holding the stick in changes the motion
   int recordMb = 64;    // controls.cfg record_mb: how much the recordings may take on the card, 0 = none
   bool startMenu = false;  // controls.cfg players_menu 1: the players menu opens at the start, as up to 1.7
 };
@@ -115,6 +116,7 @@ void LoadSettings() {
     else if (!std::strcmp(key, "players_menu")) g_settings.startMenu = value != 0;
     else if (!std::strcmp(key, "gyro_zero_drift")) g_settings.zeroDrift = std::clamp(static_cast<int>(value), -1, 2);
     else if (!std::strcmp(key, "motion_b")) g_settings.motionB = value != 0;
+    else if (!std::strcmp(key, "motion_switch")) g_settings.motionSwitch = value != 0;
     else if (!std::strcmp(key, "record_mb")) g_settings.recordMb = std::clamp(static_cast<int>(value), 0, 1024);
     else if (!std::strcmp(key, "record_motion")) g_settings.recordMotion = value != 0;
     else if (!std::strcmp(key, "cpu_mhz")) g_settings.cpuMhz = static_cast<int>(value);
@@ -1967,12 +1969,12 @@ u64 RecentreStick(const Channel& c) {
   return !c.hasNunchuk ? HidNpadButton_StickL | HidNpadButton_StickR : c.remoteIsLeft ? HidNpadButton_StickL : HidNpadButton_StickR;
 }
 
-// A click of that stick says "this is forward". Held in for most of a second it changes between motion A and B instead.
+// A click of that stick says "this is forward". With motion_switch 1, held in for most of a second, it changes between motion A and B instead.
 void WatchMotionStick(uint32_t chan, Channel& c, u64 held, u64 now) {
   if (held & (HidNpadButton_Plus | HidNpadButton_Minus)) c.clickUsed = true;  // the way to the players menu
   if (held & RecentreStick(c)) {
     if (c.clickStart == 0) c.clickStart = now;
-    if (c.clickUsed || armTicksToNs(now - c.clickStart) < 800'000'000) return;
+    if (!g_settings.motionSwitch || c.clickUsed || armTicksToNs(now - c.clickStart) < 800'000'000) return;
     c.clickUsed = true;
     c.useB = !c.useB;
     c.tracker.Use(c.useB);
@@ -2481,7 +2483,7 @@ static bool Probe(uint32_t chan, uint32_t* type, bool read) {
     loaded = true;
     g_guestHostThread = threadGetCurHandle();
     LoadSettings();
-    recorder::Start("wiisports", "3.0", g_settings.recordMb);
+    recorder::Start("wiisports", "3.0.1", g_settings.recordMb);
     LoadButtons();
     ApplyGpuProfile("start");
     LoadGrip();
