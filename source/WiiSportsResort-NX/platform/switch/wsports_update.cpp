@@ -115,6 +115,13 @@ void CheckMain(void*) {
 
 }  // namespace
 
+// At the end of the program. A check that still waits for the network is paused with the other threads.
+extern "C" void WsportsUpdateStop() {
+  if (!g_threadCreated || R_FAILED(waitSingleHandle(g_thread.handle, 100'000'000))) return;
+  threadClose(&g_thread);
+  g_threadCreated = false;
+}
+
 extern "C" void WsportsUpdateCheck() {
   if (g_state == kWsportsUpdateChecking) return;
   if (g_threadCreated) {

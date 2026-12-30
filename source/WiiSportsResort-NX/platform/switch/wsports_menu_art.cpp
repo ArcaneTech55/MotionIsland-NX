@@ -356,18 +356,24 @@ void LoaderMain(void*) {
   g_state = 2;
 }
 
+Thread g_loader;
+
 void StartLoader() {
   int expected = 0;
   if (!g_state.compare_exchange_strong(expected, 1)) return;
-  static Thread thread;
   // Low priority, and any core: the game keeps its own.
-  if (R_FAILED(threadCreate(&thread, LoaderMain, nullptr, nullptr, 0x20000, 0x3B, -2)) || R_FAILED(threadStart(&thread))) {
+  if (R_FAILED(threadCreate(&g_loader, LoaderMain, nullptr, nullptr, 0x20000, 0x3B, -2)) || R_FAILED(threadStart(&g_loader))) {
     std::fprintf(stderr, "[menu] could not start the picture loader\n");
     g_state = 2;
   }
 }
 
 }  // namespace
+
+// At the end of the program: the thread that read the pictures gives its stack back.
+extern "C" void WsportsMenuArtStop() {
+  if (g_loader.handle != 0 && R_SUCCEEDED(waitSingleHandle(g_loader.handle, 100'000'000))) threadClose(&g_loader), g_loader = {};
+}
 
 // The picture called `key` (see kArt), or false while it is not ready or not there. The first call
 // starts reading them all. The pixels stay valid for the whole run.
