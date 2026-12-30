@@ -3,7 +3,7 @@ from pathlib import Path
 
 from edits_18 import _change
 
-VERSION = "2.4"
+VERSION = "3.0"
 
 
 def _copies_every_frame(tree):

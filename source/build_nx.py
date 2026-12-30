@@ -150,6 +150,7 @@ def stage(g, run, ws, logs):
     importlib.import_module("edits_21").apply(ws)
     importlib.import_module("edits_22").apply(ws)
     importlib.import_module("edits_23").apply(ws)
+    importlib.import_module("edits_25").apply(ws)
     p = wc / "translator/src/Translator.Core/Analysis/GuestNonvolatilePreservationAnalyzer.cs"
     text = p.read_bytes().decode("utf8")
     if text.count("{ 0x801A1F58u, 0x801938FCu }") != 1:
@@ -379,7 +380,7 @@ def translate(g, run, ws, logs):
     with open(logs / "translate.log", "w", encoding="utf8") as fh:
         aio.LOG = fh
         quiet = dict(progress=lambda line: None, quiet=True)
-        run.translator("translate-recursive", "0x80006310", "--project", yml, "--threads", "8", "--prune-stale",
+        run.translator("translate-recursive", "0x80006310", "--project", yml, "--threads", os.environ.get("NX_THREADS", "8"), "--prune-stale",
                        "--output-metadata", tr / "base_translation_output.json", **quiet)
         run.translator("generate-data-init", "--project", yml, **quiet)
         single_fma(tr / "functions")  # before the functions are merged into shards
