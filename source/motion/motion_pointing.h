@@ -148,7 +148,8 @@ struct Pointer {
     outY = std::clamp(-d.z / ahead / std::tan(pitchSpan), -5.0f, 5.0f);
   }
   // `ahead`: seconds from the last sample until the picture is seen. The spans: radians from the centre to an edge.
-  void Update(const fusion::Tracker& t, float dt, float yawSpan, float pitchSpan, float ahead) {
+  template <typename Tracker>  // fusion's or engine's
+  void Update(const Tracker& t, float dt, float yawSpan, float pitchSpan, float ahead) {
     const fusion::Quat q = t.Attitude();
     // Just connected, the controller may have been pointing anywhere: until the pointer has been in use, the edge comes
     // to a calm hand beside the screen. From then on the centre is the player's, and nothing drags it.

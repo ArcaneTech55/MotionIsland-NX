@@ -33,6 +33,8 @@
 #include "joycon_memory.h"
 #include "motion_input.h"
 #include "motion_pointing.h"
+#include "motion_engine.h"
+#include "motion_recorder.h"
 #include "hle_stubs.h"
 #include "memory.h"
 #include "ppc_runtime.h"
@@ -75,6 +77,9 @@ struct Settings {
   bool leftAccTurn = false;  // test: the run60 half turn on a left remote's accelerometer
   float accSign[3] = {-1, 1, 1};
   float accClamp = 3.4f;  // the remote's sensor saturates around here
+  // Metres from the Joy-Con's sensor towards its tip: where tennis takes the acceleration (controls.cfg sensor_ahead, in cm).
+  // Only for tennis, see g_tennis.
+  float sensorAhead = 0.03f;
   // Degrees from the centre to the screen's edge. 35 and 25 up to 2.1, twice what aiming a Wii Remote at a TV takes.
   float pointerYaw = 20.0f, pointerPitch = 14.0f;
   bool recordMotion = false;  // test: write every sample to wsports_motion.bin
@@ -82,10 +87,11 @@ struct Settings {
   int cpuMhz = 0;  // the same tab: 0 the system's, 1224 or 1428 MHz
   int fakeMotion = 0;  // test: 1 sensors off and L or R punches, 2 real sensors but one sample a frame
   float pointerAhead = 0.008f;  // seconds the pointer is shown ahead of the frame's read (controls.cfg pointer_ahead, in ms)
-  // The system corrects the gyro itself: 0 loosely, 1 its standard, 2 tightly. Up to 2.2 it was the standard. That one puts
-  // an exact 0 in the place of the rate of a Joy-Con that lies still: in 3.5 recorded hours every still moment read 0, so the
-  // rest rate this program measured was always "none", while the sensor's own rate came back as soon as it moved.
-  int zeroDrift = 0;
+  // The console corrects the gyro's rest rate itself: 0 loosely, 1 its standard, 2 tightly. -1: as the motion in use wants it
+  // (motion_engine.h), A 0 and B 1. controls.cfg gyro_zero_drift sets one for both.
+  int zeroDrift = -1;
+  bool motionB = true;  // controls.cfg motion_b: which motion a player starts with; holding the stick in changes it
+  int recordMb = 64;    // controls.cfg record_mb: how much the recordings may take on the card, 0 = none
   bool startMenu = false;  // controls.cfg players_menu 1: the players menu opens at the start, as up to 1.7
 };
 Settings g_settings;
@@ -102,11 +108,14 @@ void LoadSettings() {
     else if (!std::strcmp(key, "acc_sign_y")) g_settings.accSign[1] = value;
     else if (!std::strcmp(key, "acc_sign_z")) g_settings.accSign[2] = value;
     else if (!std::strcmp(key, "acc_clamp")) g_settings.accClamp = value;
+    else if (!std::strcmp(key, "sensor_ahead")) g_settings.sensorAhead = std::clamp(value, 0.0f, 10.0f) / 100.0f;
     else if (!std::strcmp(key, "pointer_yaw")) g_settings.pointerYaw = value;
     else if (!std::strcmp(key, "pointer_pitch")) g_settings.pointerPitch = value;
     else if (!std::strcmp(key, "pointer_ahead")) g_settings.pointerAhead = std::clamp(value, 0.0f, 40.0f) / 1000.0f;
     else if (!std::strcmp(key, "players_menu")) g_settings.startMenu = value != 0;
-    else if (!std::strcmp(key, "gyro_zero_drift")) g_settings.zeroDrift = std::clamp(static_cast<int>(value), 0, 2);
+    else if (!std::strcmp(key, "gyro_zero_drift")) g_settings.zeroDrift = std::clamp(static_cast<int>(value), -1, 2);
+    else if (!std::strcmp(key, "motion_b")) g_settings.motionB = value != 0;
+    else if (!std::strcmp(key, "record_mb")) g_settings.recordMb = std::clamp(static_cast<int>(value), 0, 1024);
     else if (!std::strcmp(key, "record_motion")) g_settings.recordMotion = value != 0;
     else if (!std::strcmp(key, "cpu_mhz")) g_settings.cpuMhz = static_cast<int>(value);
     else if (!std::strcmp(key, "gpu_handheld")) g_settings.gpuHandheld = static_cast<int>(value);
@@ -122,6 +131,20 @@ std::atomic<uint32_t> g_assignment{0};  // bumped when the applet may have moved
 // Only boxing plays with the Nunchuk; the others stop at "Unplug the extension controller" (run64).
 // Told by the game's own state, see UpdateNunchukNeed.
 std::atomic<bool> g_nunchukScene{false};
+
+// Tennis tells a stroke from the acceleration alone (80282998): it begins when the pull along the remote passes 1.075 g, and it
+// counts once the pull across it has swept 1.725 g squared; the way it swept is forehand or backhand. In a swing both come from
+// the turning and grow with the distance between the wrist and the sensor, the second one with its square. A Joy-Con is shorter
+// than a Wii Remote. In a player's recordings its sensor sat 5 cm from the turning point, and 22 to 64 % of the swings over
+// 10 rad/s did not count. So tennis gets the acceleration a little further out (Tracker::ForceAt). With 3 cm 15 to 37 % are
+// missed and more have the right side. Further out fewer are missed, but winding up counts as a stroke: 11 % of the time at most
+// with 3 cm, up to 17 with 5, 26 with 7. Not from tennis itself: the recordings are of other sports.
+// Which sport it is, the files say that only its scene reads. /Common/ is read for all of them at the start.
+std::atomic<bool> g_tennis{false};
+bool InTennis(const u32 style) {
+  constexpr u32 kJoyCon = HidNpadStyleTag_NpadJoyDual | HidNpadStyleTag_NpadJoyLeft | HidNpadStyleTag_NpadJoyRight;
+  return g_tennis.load(std::memory_order_relaxed) && (style & kJoyCon) != 0;
+}
 
 players::Table g_players;
 void LoadGrip() {
@@ -368,7 +391,12 @@ struct Channel {
   bool aimHoldUsed = false;
   u64 lastSampling = 0;
   float posX = 0, posY = 0;
-  fusion::Tracker tracker, otherHand;
+  engine::Tracker tracker, otherHand;
+  int useB = -1;           // the player's choice of motion, -1: not asked yet
+  u64 clickStart = 0;      // the recentre stick is held in since then
+  bool clickUsed = false;  // and has changed the motion
+  u64 stateAt = 0, readAt = 0;  // the recorder's last state line; the last time reports were taken
+  uint32_t slowReads = 0;
   pointing::Pointer pointer;
   bool recentrePointer = false;  // with the next sample
   pointing::Press press;
@@ -397,9 +425,33 @@ struct Channel {
   u64 workTicks = 0, worstTicks = 0;
 };
 std::array<Channel, kChannels> g_channels;
-fusion::Learnt g_learnt;  // of every controller
-known::Memory g_known;    // each Joy-Con's own calibration, from the evenings before
-constexpr const char* kKnownPath = "sdmc:/switch/wiisports/calibration.cfg";
+fusion::Learnt g_learnt, g_learntB;  // of every controller, by motion A and B
+known::Memory g_known, g_knownB;    // each Joy-Con's own calibration, from the evenings before
+// 2.5 wrote calibration.cfg with a rest rate it had guessed from the hand: nobody reads that one any more.
+constexpr const char* kKnownPath = "sdmc:/switch/wiisports/calibration_a.cfg";
+constexpr const char* kKnownPathB = "sdmc:/switch/wiisports/calibration_b.cfg";
+// B keeps no rest rate, only the constants of the sensor, through the same notes as A.
+void Keep(uint32_t player, uint32_t kind, const engine::Tracker& t) {
+  g_learnt.Keep(player, kind, t.a);
+  if (!t.b.Proven()) return;
+  static fusion::Tracker note;
+  note = {};
+  note.filter.level = t.b.level;
+  g_learntB.Keep(player, kind, note);
+}
+void Give(uint32_t player, uint32_t kind, engine::Tracker& t) {
+  g_learnt.Give(player, kind, t.a);
+  static fusion::Tracker note;
+  note = {};
+  g_learntB.Give(player, kind, note);
+  t.b.level = note.filter.level;
+}
+uint32_t Milliseconds() { return static_cast<uint32_t>(armTicksToNs(armGetSystemTick()) / 1000000); }
+void Note(uint32_t chan, recorder::Event what, float value = 0) {
+  recorder::EventRecord e;
+  e.who = static_cast<uint8_t>(chan), e.what = what, e.ms = Milliseconds(), e.value = value;
+  recorder::Add(e);
+}
 uint32_t KindOf(u32 style, bool left, bool nunchuk = false) {
   return style & HidNpadStyleTag_NpadHandheld ? 3 : style & HidNpadStyleTag_NpadFullKey ? 2 : left ? (nunchuk ? 4 : 0) : 1;
 }
@@ -463,13 +515,21 @@ void StopSensors(Channel& c) {
   c.hasRemote = c.hasNunchuk = false;
 }
 
+int ConsoleMode(const Channel& c) { return g_settings.zeroDrift >= 0 ? g_settings.zeroDrift : c.useB ? engine::kStandard : engine::kLoose; }
+void SetConsoleMode(const Channel& c) {
+  const auto mode = static_cast<HidGyroscopeZeroDriftMode>(ConsoleMode(c));
+  const Result one = c.hasRemote ? hidSetGyroscopeZeroDriftMode(c.remote, mode) : 0, two = c.hasNunchuk ? hidSetGyroscopeZeroDriftMode(c.nunchuk, mode) : 0;
+  std::fprintf(stderr, "[motion] player %u: motion %s, the console's drift correction %d (0x%x 0x%x)\n", static_cast<unsigned>(&c - g_channels.data()), c.useB ? "B" : "A",
+               static_cast<int>(mode), one, two);
+}
+
 // Docking, undocking and reattaching a Joy-Con change the style and invalidate the handles.
 void AttachSensors(Channel& c, uint32_t chan, u32 style, u32 sides) {
   const bool hadController = c.hasRemote, wasLeft = c.remoteIsLeft;
   const u32 before = c.style;
   const bool menu = c.assignment != g_assignment;
-  if (c.hasRemote) g_learnt.Keep(c.remote.player_number, KindOf(before, wasLeft), c.tracker);
-  if (c.hasNunchuk) g_learnt.Keep(c.nunchuk.player_number, KindOf(before, !wasLeft, true), c.otherHand);
+  if (c.hasRemote) Keep(c.remote.player_number, KindOf(before, wasLeft), c.tracker);
+  if (c.hasNunchuk) Keep(c.nunchuk.player_number, KindOf(before, !wasLeft, true), c.otherHand);
   StopSensors(c);
   c.style = style;
   c.sides = sides;
@@ -510,16 +570,15 @@ void AttachSensors(Channel& c, uint32_t chan, u32 style, u32 sides) {
   }
   const Result startRemote = c.hasRemote ? hidStartSixAxisSensor(c.remote) : 0;
   const Result startNunchuk = c.hasNunchuk ? hidStartSixAxisSensor(c.nunchuk) : 0;
-  const auto zeroDrift = static_cast<HidGyroscopeZeroDriftMode>(g_settings.zeroDrift);
-  const Result loose = c.hasRemote ? hidSetGyroscopeZeroDriftMode(c.remote, zeroDrift) : 0;
-  if (c.hasNunchuk) hidSetGyroscopeZeroDriftMode(c.nunchuk, zeroDrift);
-  std::fprintf(stderr, "[motion] chan %u: system drift correction %d (0x%x)\n", chan, g_settings.zeroDrift, loose);
+  if (c.useB < 0) c.useB = g_settings.motionB;
+  SetConsoleMode(c);
   WatchSensors(chan, c.hasRemote, c.remote, c.hasNunchuk, c.nunchuk);
   c.moved = false;
   c.seenNunchuk = 0;
   c.otherHand = {};
+  c.otherHand.useB = c.useB;
   c.tellKnown[1] = true;
-  if (c.hasNunchuk) g_learnt.Give(c.nunchuk.player_number, KindOf(style, !c.remoteIsLeft, true), c.otherHand);
+  if (c.hasNunchuk) Give(c.nunchuk.player_number, KindOf(style, !c.remoteIsLeft, true), c.otherHand);
   c.prevNunchuk = {0, -1, 0};
   c.partner = {};
   // The same Joy-Con in the same hand: its Nunchuk came or went, or the system gave it another number. Then the
@@ -532,8 +591,9 @@ void AttachSensors(Channel& c, uint32_t chan, u32 style, u32 sides) {
     // previous assignment may be delivered to this player's next read.
     c.posX = c.posY = 0;
     c.tracker = {};
+    c.tracker.useB = c.useB;
     c.tellKnown[0] = true;
-    if (c.hasRemote) g_learnt.Give(c.remote.player_number, KindOf(style, c.remoteIsLeft), c.tracker);
+    if (c.hasRemote) Give(c.remote.player_number, KindOf(style, c.remoteIsLeft), c.tracker);
     c.press = {};
     c.pointer = {};
     c.recentrePointer = false;
@@ -548,6 +608,7 @@ void AttachSensors(Channel& c, uint32_t chan, u32 style, u32 sides) {
   std::fprintf(stderr, "[wiimote] chan %u style 0x%x sides 0x%x grip %d remote=%d left=%d nunchuk=%d start=0x%x/0x%x\n", chan,
                style, sides, static_cast<int>(g_grip.load()), c.hasRemote, c.remoteIsLeft, c.hasNunchuk, startRemote,
                startNunchuk);
+  Note(chan, recorder::kAttached, static_cast<float>(c.hasRemote + 2 * c.hasNunchuk + 4 * c.remoteIsLeft));
   if (!c.hasRemote && !hadController) return;
   const char* name = "disconnected";
   if (c.hasNunchuk) name = "Two Joy-Cons (Remote + Nunchuk)";
@@ -1739,23 +1800,73 @@ bool Turned(const Channel& c, int which) {
 void Remember(uint32_t chan, Channel& c) {
   constexpr u32 kJoyCon = HidNpadStyleTag_NpadJoyDual | HidNpadStyleTag_NpadJoyLeft | HidNpadStyleTag_NpadJoyRight;
   for (int which = 0; which < 2; ++which) {
-    fusion::Tracker& t = which == 0 ? c.tracker : c.otherHand;
+    engine::Tracker& t = which == 0 ? c.tracker : c.otherHand;
     const bool there = which == 0 ? c.hasRemote : c.hasNunchuk, left = which == 0 ? c.remoteIsLeft : !c.remoteIsLeft;
     if (c.tellKnown[which]) {
       const int side = !there ? -1 : c.style & kJoyCon ? (left ? 0 : 1) : c.style & HidNpadStyleTag_NpadFullKey ? 2 : -1;
-      if (g_known.Attached(chan, which, c.npad, side)) c.tellKnown[which] = false, c.toldAt[which] = 0, c.toldRest[which] = 0;
+      if (g_known.Attached(chan, which, c.npad, side) && g_knownB.Attached(chan, which, c.npad, side))
+        c.tellKnown[which] = false, c.toldAt[which] = 0, c.toldRest[which] = 0;
       continue;
     }
     if (!there) continue;
-    if (g_known.Take(chan, which, Turned(c, which), g_settings.zeroDrift, t)) {
-      const fusion::Level& level = t.filter.level;
-      std::fprintf(stderr, "[motion] chan %u.%d: calibration from before: zero %.3f %.3f %.3f g, gain %.3f %.3f %.3f, at rest %.3f %.3f %.3f deg/s\n", chan, which, level.offset.x,
-                   level.offset.y, level.offset.z, level.gain.x, level.gain.y, level.gain.z, t.filter.bias.x * 57.29578f,
-                   t.filter.bias.y * 57.29578f, t.filter.bias.z * 57.29578f);
+    if (g_known.Take(chan, which, Turned(c, which), engine::kLoose, t.a)) Note(chan, recorder::kKnown, static_cast<float>(which));
+    static fusion::Tracker note;  // B's constants, as the notes take and give them
+    if (t.seconds > c.toldAt[which] + 20.0f || t.a.measured != c.toldRest[which]) {
+      note = {};
+      if (t.b.Proven()) note.filter.level = t.b.level;
+      if (g_known.Learnt(chan, which, Turned(c, which), engine::kLoose, t.a) && g_knownB.Learnt(chan, which, Turned(c, which), engine::kStandard, note))
+        c.toldAt[which] = t.seconds, c.toldRest[which] = t.a.measured;
+    } else if ((c.batch + chan) % 32 == 0) {
+      note = {};
+      if (g_knownB.Take(chan, which, Turned(c, which), engine::kStandard, note)) {
+        t.b.Remember(note.filter.level);
+        Note(chan, recorder::kKnown, static_cast<float>(which + 2));
+      }
     }
-    if ((t.seconds > c.toldAt[which] + 20.0f || t.measured != c.toldRest[which]) && g_known.Learnt(chan, which, Turned(c, which), g_settings.zeroDrift, t))
-      c.toldAt[which] = t.seconds, c.toldRest[which] = t.measured;
   }
+}
+
+// How one of the two sees this channel, for the recorder (motion_recorder.h).
+uint8_t Who(uint32_t chan, const Channel& c) { return static_cast<uint8_t>(chan | (c.useB ? 8 : 0) | (c.paused ? 64 : 0)); }
+void RecordReport(uint32_t chan, const Channel& c, const Report& r, bool nunchuk) {
+  if (!recorder::g_on) return;
+  const HidSixAxisSensorState& s = r.state;
+  const bool zero = s.angular_velocity.x == 0 && s.angular_velocity.y == 0 && s.angular_velocity.z == 0;
+  const uint8_t who = Who(chan, c) | (nunchuk ? 4 : 0) | (zero ? 16 : 0) | (r.dt > 0.0075f ? 32 : 0);
+  const recorder::Triple gyro = recorder::Pack({s.angular_velocity.x, s.angular_velocity.y, s.angular_velocity.z}, 360.0f * 16);
+  const recorder::Triple acc = recorder::Pack({s.acceleration.x, s.acceleration.y, s.acceleration.z}, 4096);
+  const uint16_t number = static_cast<uint16_t>(s.sampling_number), dt = static_cast<uint16_t>(r.dt * 10000 + 0.5f);
+  if (nunchuk) {
+    recorder::NunchukRecord n;
+    n.who = who, n.number = number, n.dt = dt, n.gyro = gyro, n.acc = acc;
+    return recorder::Add(n);
+  }
+  recorder::SampleRecord n;
+  n.who = who, n.number = number, n.dt = dt, n.gyro = gyro, n.acc = acc;
+  float m[9];
+  for (int i = 0; i < 9; ++i) m[i] = s.direction.direction[i / 3][i % 3];
+  n.system = recorder::Pack(recorder::FromRows(m));
+  n.a = recorder::Pack(c.tracker.a.Attitude());
+  n.b = recorder::Pack(c.tracker.b.Attitude());
+  recorder::Add(n);
+}
+void RecordState(uint32_t chan, Channel& c, u64 now) {
+  if (!recorder::g_on || (c.stateAt != 0 && armTicksToNs(now - c.stateAt) < 500'000'000)) return;
+  c.stateAt = now;
+  const engine::Tracker& t = c.tracker;
+  recorder::StateRecord n;
+  bool rest = false;
+  n.who = Who(chan, c), n.ms = Milliseconds(), n.consoleMode = static_cast<uint8_t>(ConsoleMode(c));
+  n.atRest = R_SUCCEEDED(hidIsSixAxisSensorAtRest(c.remote, &rest)) && rest;
+  n.measured = static_cast<uint16_t>(t.a.measured);
+  const auto put = [](float* to, fusion::V3 v) { to[0] = v.x, to[1] = v.y, to[2] = v.z; };
+  put(n.biasA, t.a.filter.bias), n.biasDoubtA = t.a.filter.BiasDoubt();
+  put(n.zeroA, t.a.filter.level.offset), n.doubtA = t.a.filter.level.doubt;
+  put(n.zeroB, t.b.level.offset), n.doubtB = t.b.level.doubt;
+  put(n.gainB, t.b.level.Gain());
+  n.leanB = t.b.lean;
+  n.lost = static_cast<uint32_t>(g_rings[chan][0].lost), n.dropped = recorder::g_ring.dropped, n.slowReads = c.slowReads;
+  recorder::Add(n);
 }
 
 // Every report since the last call becomes a sample at once, whoever asked.
@@ -1776,6 +1887,7 @@ void TakeMotion(uint32_t chan, Channel& c) {
     const HidVector turn = RightJoyConFrame(other.angular_velocity, !c.remoteIsLeft), acc = RightJoyConFrame(other.acceleration, !c.remoteIsLeft);
     c.otherHand.Update({turn.x * kTau, turn.y * kTau, turn.z * kTau}, {acc.x, acc.y, acc.z}, c.nunchukReports[i].dt,
                        [&c] { return AtRest(c.nunchuk); });
+    RecordReport(chan, c, c.nunchukReports[i], true);
     c.partner.Add(ToKpad(Hid(c.otherHand.force * -1.0f)));
   }
   // Newest first in the lists; worked through oldest to newest, each with its own time.
@@ -1786,6 +1898,7 @@ void TakeMotion(uint32_t chan, Channel& c) {
     const HidSixAxisSensorState& state = c.reports[i].state;
     const fusion::V3 turn = InHand(state.angular_velocity), acc = InHand(state.acceleration);
     c.tracker.Update({turn.x * kTau, turn.y * kTau, turn.z * kTau}, {acc.x, acc.y, acc.z}, dt, [&c] { return AtRest(c.remote); });
+    RecordReport(chan, c, c.reports[i], false);
     if (c.press.Due(c.tracker.rate, dt)) c.recentrePointer = true;
     const fusion::Quat attitude = c.tracker.Attitude();
     if (!c.pointer.placed && c.tracker.seconds > 0.3f) c.pointer.Centre(attitude, false, anyGrip);
@@ -1795,6 +1908,7 @@ void TakeMotion(uint32_t chan, Channel& c) {
         float heading = 0, height = 0;
         pointing::Pointer::Angles(attitude, c.pointer.axis, heading, height);
         const float by = fusion::Wrap(heading - c.pointer.heading) * 57.29578f;
+        Note(chan, recorder::kRecentre, by);
         ++g_clicks.count, g_clicks.turned += std::fabs(by), g_clicks.oneWay += by;
       }
       c.pointer.Centre(attitude, true, anyGrip);
@@ -1806,7 +1920,8 @@ void TakeMotion(uint32_t chan, Channel& c) {
       c.posY = flip & 1 ? -c.pointer.aheadY : c.pointer.aheadY;
     }
     Sample s;
-    s.acc = ToKpad(RightJoyConFrame(Hid(c.tracker.force * -1.0f), c.remoteIsLeft));  // without the sensor's own offset
+    const fusion::V3 felt = c.tracker.useB && InTennis(c.style) ? c.tracker.ForceAt({0, g_settings.sensorAhead, 0}) : c.tracker.force;
+    s.acc = ToKpad(RightJoyConFrame(Hid(felt * -1.0f), c.remoteIsLeft));  // without the sensor's own offset
     if (c.hasNunchuk) {
       c.partner.Next(c.prevNunchuk);
       s.nunchukAcc = c.prevNunchuk;
@@ -1827,6 +1942,19 @@ void TakeMotion(uint32_t chan, Channel& c) {
   }
   if (got == 0) return;
   c.reportedAt = start;
+  const u64 between = c.readAt ? armTicksToNs(start - c.readAt) : 0;
+  c.readAt = start;
+  if (between > 25'000'000) ++c.slowReads;
+  if (recorder::g_on) {
+    recorder::FrameRecord n;
+    n.who = Who(chan, c), n.ms = Milliseconds(), n.reports = static_cast<uint8_t>(got), n.mode = 0;
+    n.since = static_cast<uint16_t>(std::min<u64>(between / 100'000, 65535)), n.age = static_cast<uint16_t>(behind * 10000);
+    n.work = static_cast<uint16_t>(std::min<u64>(armTicksToNs(armGetSystemTick() - start) / 1000, 65535));
+    n.ahead = recorder::Short(0.0f * 10000), n.shown = recorder::Pack(c.tracker.Attitude()), n.forward = recorder::Short(0.0f * 10000);
+    n.x = recorder::Short(c.posX * 4096), n.y = recorder::Short(c.posY * 4096);
+    recorder::Add(n);
+    RecordState(chan, c, start);
+  }
   c.partner.Settle(covered);
   const u64 took = armGetSystemTick() - start;
   c.workTicks += took;
@@ -1837,6 +1965,28 @@ void TakeMotion(uint32_t chan, Channel& c) {
 // The stick whose click recentres. With a pair only the remote's: whoever grips the Nunchuk hard clicks that one.
 u64 RecentreStick(const Channel& c) {
   return !c.hasNunchuk ? HidNpadButton_StickL | HidNpadButton_StickR : c.remoteIsLeft ? HidNpadButton_StickL : HidNpadButton_StickR;
+}
+
+// A click of that stick says "this is forward". Held in for most of a second it changes between motion A and B instead.
+void WatchMotionStick(uint32_t chan, Channel& c, u64 held, u64 now) {
+  if (held & (HidNpadButton_Plus | HidNpadButton_Minus)) c.clickUsed = true;  // the way to the players menu
+  if (held & RecentreStick(c)) {
+    if (c.clickStart == 0) c.clickStart = now;
+    if (c.clickUsed || armTicksToNs(now - c.clickStart) < 800'000'000) return;
+    c.clickUsed = true;
+    c.useB = !c.useB;
+    c.tracker.Use(c.useB);
+    c.otherHand.Use(c.useB);
+    SetConsoleMode(c);
+    Note(chan, recorder::kEngine, static_cast<float>(c.useB));
+    char line[64];
+    std::snprintf(line, sizeof(line), "P%u: motion %s", chan + 1, c.useB ? "B (new)" : "A (2.4)");
+    SetToast(chan, line);
+    return;
+  }
+  if (c.clickStart != 0 && !c.clickUsed) c.press.Ask();
+  c.clickStart = 0;
+  c.clickUsed = false;
 }
 
 // Looks after the controllers at most every 10 ms, whoever asks; a KPADRead always gets the newest reports and buttons.
@@ -1896,7 +2046,7 @@ void Step(uint32_t chan, bool read) {
   WatchSelectorButton(c, held, now);
   c.hold = MapButtons(c, held);
   const u64 pressed = padGetButtonsDown(&c.pad);
-  if (pressed & RecentreStick(c)) c.press.Ask();
+  WatchMotionStick(chan, c, held, now);
   if (!c.remoteIsLeft || !(held & HidNpadButton_Down)) {
     c.aimHoldStart = 0;
     c.aimHoldUsed = false;
@@ -2122,6 +2272,7 @@ void WatchdogMain(void*) {
   int64_t lastLoopMs = 0;
   while (SleepUnlessStopping(500'000'000)) {
     g_known.Serve(kKnownPath, known::AskSystem);
+    g_knownB.Serve(kKnownPathB, known::AskSystem);
     const int64_t since = WsportsMsSinceXfbPresent();
     const int64_t now = static_cast<int64_t>(armGetSystemTick() / (armGetSystemTickFreq() / 1000));
     // Sleep mode freezes every thread, this one included, and the focus state never changes: run63
@@ -2244,6 +2395,8 @@ void __libnx_exception_handler(ThreadExceptionDump* e) {
 // menu). Call it on every way out, before the services close and before other threads are parked; it takes at most
 // about a second, any thread may call it, and a second call waits for the first. Without it the sensor thread read a closed
 // hid service while the program ended (2345-0008, v1.3.2).
+extern "C" void WsportsUpdateStop();   // wsports_update.cpp
+extern "C" void WsportsMenuArtStop();  // wsports_menu_art.cpp
 extern "C" void kartpad_sensors_stop() {
   static std::atomic<Handle> stopper{0};
   static std::atomic<bool> stopped{false};
@@ -2254,11 +2407,16 @@ extern "C" void kartpad_sensors_stop() {
   }
   stopper = self;
   const auto join = [self](Thread& thread, std::atomic<bool>& on) {
-    if (on.exchange(false) && thread.handle != self) waitSingleHandle(thread.handle, 400'000'000);
+    // Closed as well: until then its stack is missing from the memory the homebrew loader gives to the next program.
+    if (on.exchange(false) && thread.handle != self && R_SUCCEEDED(waitSingleHandle(thread.handle, 400'000'000))) threadClose(&thread);
   };
   if (g_sensorThreadOn || g_watchdogOn) ueventSignal(&g_stopEvent);
   join(g_sensorThread, g_sensorThreadOn);
   join(g_watchdogThread, g_watchdogOn);
+  Note(0, recorder::kStop);
+  recorder::Stop();
+  WsportsUpdateStop();
+  WsportsMenuArtStop();
   // The game's thread may be in the same call; the caller may be that thread itself, so not for ever.
   for (int i = 0; i < 50; ++i) {
     if (mutexTryLock(&g_ringLock)) {
@@ -2275,18 +2433,18 @@ extern "C" void kartpad_sensors_stop() {
     for (uint32_t chan = 0; chan < kChannels; ++chan) {
       const Channel& c = g_channels[chan];
       for (int which = 0; which < 2; ++which) {
-        const fusion::Tracker& t = which == 0 ? c.tracker : c.otherHand;
+        const engine::Tracker& t = which == 0 ? c.tracker : c.otherHand;
         if (!(which == 0 ? c.hasRemote : c.hasNunchuk)) continue;
-        std::fprintf(f, "P%u %s: console's drift correction %d, rate at rest %.3f %.3f %.3f deg/s, measured %u times, hidden by the console %u times; in movement %.3f %.3f %.3f\n",
-                     chan + 1, which == 0 ? "Remote" : "Nunchuk", g_settings.zeroDrift, t.filter.bias.x * 57.29578f, t.filter.bias.y * 57.29578f,
-                     t.filter.bias.z * 57.29578f, t.measured, t.rest.masked, t.filter.drift.bias.x * 57.29578f, t.filter.drift.bias.y * 57.29578f,
-                     t.filter.drift.bias.z * 57.29578f);
+        const fusion::V3 a = t.a.filter.bias * 57.29578f, za = t.a.filter.level.offset, zb = t.b.level.offset;
+        std::fprintf(f, "P%u %s: motion %s in use. A: rate at rest %.3f %.3f %.3f deg/s, measured %u times, hidden by the console %u times, accelerometer zero %.3f %.3f %.3f g (known to %.3f). B: zero %.3f %.3f %.3f g (known to %.3f)\n",
+                     chan + 1, which == 0 ? "Remote" : "Nunchuk", t.useB ? "B" : "A", a.x, a.y, a.z, t.a.measured, t.a.rest.masked, za.x, za.y, za.z,
+                     t.a.filter.level.doubt, zb.x, zb.y, zb.z, t.b.level.doubt);
       }
     }
     // What the console's calibration left over, as learnt from the player's own movements.
     for (const Channel& c : g_channels) {
-      if (c.hasRemote) g_learnt.Keep(c.remote.player_number, KindOf(c.style, c.remoteIsLeft), c.tracker);
-      if (c.hasNunchuk) g_learnt.Keep(c.nunchuk.player_number, KindOf(c.style, !c.remoteIsLeft, true), c.otherHand);
+      if (c.hasRemote) Keep(c.remote.player_number, KindOf(c.style, c.remoteIsLeft), c.tracker);
+      if (c.hasNunchuk) Keep(c.nunchuk.player_number, KindOf(c.style, !c.remoteIsLeft, true), c.otherHand);
     }
     for (const auto& e : g_learnt.entries) {
       if (e.when == 0) continue;
@@ -2303,6 +2461,14 @@ extern "C" void kartpad_sensors_stop() {
   stopped = true;
 }
 
+// perf_diag.cpp tells every file the game reads.
+extern "C" void WsportsSceneFile(const char* path) {
+  if (path == nullptr || std::strstr(path, "Common/") != nullptr) return;
+  const char* scene = std::strstr(path, "/RP");
+  if (scene == nullptr || std::strncmp(scene + 6, "Scene/", 6) != 0) return;
+  g_tennis.store(std::strncmp(scene + 3, "Tns", 3) == 0, std::memory_order_relaxed);
+}
+
 // The host thread that runs guest code: the first one to ask for a controller.
 static Handle g_guestHostThread = 0;
 extern "C" bool WsportsOnGuestThread() { return g_guestHostThread != 0 && threadGetCurHandle() == g_guestHostThread; }
@@ -2315,6 +2481,7 @@ static bool Probe(uint32_t chan, uint32_t* type, bool read) {
     loaded = true;
     g_guestHostThread = threadGetCurHandle();
     LoadSettings();
+    recorder::Start("wiisports", "3.0", g_settings.recordMb);
     LoadButtons();
     ApplyGpuProfile("start");
     LoadGrip();

@@ -14,12 +14,13 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include "motion_recorder.h"
 
 namespace hands {
 // A hand: +8 player, +12 in use, +20 what is left of the pull to the pointer (3x3), +184 sixteen samples of 136 bytes,
 // +2360 the newest one, +2364 how many this frame brought. A sample: +44 the orientation, +116 infrared lights seen.
 constexpr uint32_t kPlayer = 8, kInUse = 12, kPull = 20, kSamples = 184, kNewest = 2360, kFresh = 2364;
-constexpr uint32_t kSampleSize = 136, kRing = 16, kTurn = 44, kLights = 116;
+constexpr uint32_t kSampleSize = 136, kRing = 16, kTurn = 44, kUsed = 80, kLights = 116;  // +80: what the sport uses
 // A player's controller: +28 buttons just pressed, +4436 the MotionPlus samples (+4 channel, +12 blocks of 60 bytes,
 // newest first; in a block +24 the direction).
 constexpr uint32_t kTrigger = 28, kMotionPlus = 4436, kChannel = 4, kBlocks = 12, kBlockSize = 60, kDirection = 24;
@@ -47,6 +48,11 @@ inline bool Direction(uint32_t block, uint32_t (&out)[9]) {
     if (!(std::fabs(length - 1.0f) < 0.05f)) return false;  // not measured yet
   }
   return true;
+}
+inline recorder::Turn TurnAt(uint32_t matrix) {
+  float m[9];
+  for (uint32_t i = 0; i < 9; ++i) m[i] = Float(matrix + i * 4);
+  return recorder::Pack(recorder::FromRows(m));
 }
 // After the game has worked through this frame's samples. `motion`: the player's MotionPlus samples.
 inline bool Follow(uint32_t hand, uint32_t motion) {
@@ -76,8 +82,10 @@ void func_8037D2E4(CpuContext* ctx);         // player -> controller
 void __real_func_8037D390(CpuContext* ctx);  // the samples of all four hands
 void __real_func_8037D344(CpuContext* ctx);  // Down pressed? For all four
 void __real_func_8037BE7C(CpuContext* ctx);  // sets one hand straight at the start of a match
-void WsportsHandReset(uint32_t chan);        // the player says that the hand points at the TV
+void WsportsHandReset(uint32_t chan);        // a match starts: the player holds the hand at the TV
+void WsportsHandDown(uint32_t chan);         // the player pressed Down for "this is forward"
 bool WsportsHandSwings(uint32_t chan);       // then it does not (heading::Swing)
+void WsportsHandUsed(uint32_t chan);         // paddle or sword is in play with this one
 
 static uint32_t HandController(CpuContext* ctx, uint32_t hand) {
   uint32_t gpr[13];
@@ -95,11 +103,31 @@ static uint32_t HandMotion(uint32_t controller) {
 }
 void __wrap_func_8037D390(CpuContext* ctx) {
   const uint32_t all = ctx->gpr[3];
+  recorder::GameRecord record[4];
+  const bool on = recorder::g_on && hands::Good(all, 24);
+  const auto newest = [](uint32_t hand) {
+    const uint32_t at = hands::Good(hand, hands::kFresh + 4) ? Memory::Read32(hand + hands::kNewest) : 0;
+    return at >= hand + hands::kSamples && at < hand + hands::kSamples + hands::kRing * hands::kSampleSize ? at : 0u;
+  };
+  for (uint32_t i = 0; on && i < 4; ++i)
+    if (const uint32_t at = newest(Memory::Read32(all + 8 + i * 4))) record[i].last = hands::TurnAt(at + hands::kUsed);
   __real_func_8037D390(ctx);
   if (!hands::Good(all, 24)) return;
   for (uint32_t i = 0; i < 4; ++i) {
     const uint32_t hand = Memory::Read32(all + 8 + i * 4);
-    if (hands::Good(hand, hands::kFresh + 4) && Memory::Read32(hand + hands::kInUse) != 0) hands::Follow(hand, HandMotion(HandController(ctx, hand)));
+    if (hands::Good(hand, hands::kFresh + 4) && Memory::Read32(hand + hands::kInUse) != 0) {
+      const uint32_t motion = HandMotion(HandController(ctx, hand));
+      if (hands::Good(motion, 12)) WsportsHandUsed(Memory::Read32(motion + hands::kChannel));
+      const uint32_t at = on ? newest(hand) : 0;
+      if (at) record[i].own = hands::TurnAt(at + hands::kTurn);
+      hands::Follow(hand, motion);
+      if (at && hands::Good(motion, 12)) {
+        record[i].who = static_cast<uint8_t>(Memory::Read32(motion + hands::kChannel) & 3);
+        record[i].fresh = static_cast<uint8_t>(Memory::Read32(hand + hands::kFresh));
+        record[i].given = hands::TurnAt(at + hands::kTurn);
+        recorder::Add(record[i]);
+      }
+    }
   }
 }
 void __wrap_func_8037D344(CpuContext* ctx) {
@@ -116,7 +144,7 @@ void __wrap_func_8037D344(CpuContext* ctx) {
       continue;
     }
     hands::ForgetLights(hand);
-    WsportsHandReset(Memory::Read32(motion + hands::kChannel));
+    WsportsHandDown(Memory::Read32(motion + hands::kChannel));
   }
   __real_func_8037D344(ctx);
   for (const uint32_t controller : swung)

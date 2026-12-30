@@ -413,4 +413,6 @@ PPC_NATIVE_OVERRIDE(80023040, WPADIsDpdEnabled_HLE, uint32_t, (uint32_t chan), (
 // Table tennis and Swordplay take our direction, as on the console. Link with --wrap for func_8037D390, func_8037D344 and func_8037BE7C.
 extern "C" void WsportsHandReset(uint32_t chan) { if (chan < 4) g_handReset[chan] = true; }
 extern "C" bool WsportsHandSwings(uint32_t chan) { return chan < 4 && g_swings[chan].Now(); }
+extern "C" void WsportsHandDown(uint32_t chan) { WsportsHandReset(chan); }
+extern "C" void WsportsHandUsed(uint32_t) {}
 #include "resort_hands.h"
