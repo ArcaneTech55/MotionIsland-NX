@@ -14,6 +14,16 @@ Joy-Con ──► sensor thread (every 4 ms) ──► ring buffer ──► onc
                   motion_pointing.h                 motion_pose.h, resort_hands.h        for the game
 ```
 
+## Two motions
+
+Hold the stick in for a second to change between them. `motion_engine.h` runs both all the time and makes sure nothing jumps.
+
+- **B, the new one** (`motion_direct.h`): the gyro turns the paddle, gravity keeps it level, the Switch takes care of the drift. No smoothing, no guessing ahead. Gravity
+  only corrects while your hand moves, so you never see it
+- **A, 2.4's**: the Kalman filter, smoothing and guessing ahead described below
+
+`motion_recorder.h` writes down what both of them do, and `tools/motion_report.py` compares them.
+
 ## Reading the Joy-Con
 
 The Switch keeps a list of the last 16 reports. The usual library function wants all 16 in a row, so one lost packet makes it wait 80 ms, or
@@ -37,11 +47,11 @@ Every gyro drifts a bit. The trick is to measure it while the Joy-Con really lie
 stillness, and the Switch has to agree. In simulations no hand ever passed as a table, however steady.
 
 Up to 2.2 this measured... nothing. The Switch's standard mode shows an exact 0 for a Joy-Con at rest, so the drift was hidden. Now an exact 0 doesn't
-count, and the games ask for the loose mode. Nintendo doesn't say what the modes really do, so if yours gets worse, try `gyro_zero_drift 1`.
+count, and the games ask for the loose mode. Nintendo doesn't say what the modes really do. Motion B uses the standard mode again and measures nothing itself.
 
 - **`Level`** works out how wrong the accelerometer and the gyro are, from calm moments while you play
 - **`Drift`** catches what gravity can still show about leftover drift
-- **`joycon_memory.h`** saves all of it in `calibration.cfg`, for each Joy-Con. The game never waits for that file
+- **`joycon_memory.h`** saves all of it in `calibration_a.cfg` and `calibration_b.cfg`, for each Joy-Con. The game never waits for that file
 
 ## Pointing
 

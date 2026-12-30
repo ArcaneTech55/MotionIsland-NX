@@ -4,13 +4,17 @@ A PC can't tell me how it feels, only a real Switch can. Got ten minutes? Pick a
 
 **Please send:** `motion.txt` for anything about motion, `speed.txt` for speed, `last_error.txt` if it crashed. They're in the game's folder after you quit.
 
-## Most useful right now (2.4)
+## Most useful right now (3.0)
 
-- [ ] **Does "forward" stay put?** Lay both Joy-Cons on a table for three seconds, then play ten minutes of Table Tennis. How often did you have to
-      click the stick? Now try the same with `gyro_zero_drift 1`
-- [ ] **Hold still.** Do the sword, paddle and pointer stay still too? Do they move straight away when you do?
-- [ ] **Come back tomorrow.** Start the game without laying anything down. Still good?
-- [ ] **Stock clocks.** Play Swordplay Showdown, quit, send `speed.txt`
+First: System Settings > Controllers and Sensors > Calibrate Motion Controls, for both Joy-Cons, on a flat table.
+
+- [ ] **Table Tennis with B.** That's what it starts with. Play five minutes. Does the paddle stay still when you do? Does it follow slow and fast swings?
+- [ ] **Same with A.** Hold the stick in for a second until it says "motion A (2.4)". Five more minutes. Which one is better, and at what?
+- [ ] **Does "forward" stay put?** Count how often you have to click the stick or press Down, once with A and once with B
+- [ ] **Do nothing.** Hold the paddle at the TV for 30 seconds, then lay the Joy-Con down for 30 seconds. With both
+- [ ] **Close the game** a few times, from its menu and from HOME. Any error?
+
+**Please send:** the `motion-log` folder and `last_exit.txt`. Look at it yourself with `python tools/motion_report.py <the motion-log folder>`
 
 ## Motion
 

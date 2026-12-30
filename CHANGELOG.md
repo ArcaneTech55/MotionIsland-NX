@@ -1,8 +1,31 @@
 # Changelog
 
-Versions 1.2 and later are MotionIsland NX. For what came before it see [NOTICE.md](NOTICE.md). Up to 2.2 the project was called WuhuMotion NX.
-"PC" and "simulated" mean measured in the PC test build or in simulation. Unless a line says otherwise, nothing after 1.1 has been
+Every version of MotionIsland NX, newest first.
+"PC" and "simulated" mean measured in the PC test build or in simulation. Unless a line says otherwise, nothing here has been
 confirmed by measurements on a console.
+
+## Version 3.0, both games: the motion fix
+
+2.5 was a test build that never came out, and it felt worse than 2.4. This one goes back to simple. It isn't one trick: the drift, the paddle,
+the swings, recentring and closing the game all changed.
+
+- **Two motions to compare while you play.** Hold the stick in for a second: A is exactly 2.4's motion, B is the new one. Every player has their own, and
+  the paddle doesn't jump when you change. `motion_b 0` in `controls.cfg` starts with A
+- **B lets the Switch fix the drift.** Up to 2.2 the Switch's own correction was on. 2.4 turned it off to measure the drift itself, but in real sessions that measuring
+  never happened. 2.5 guessed it from your hand, and in replays that guess was worse than no guess. B throws that guessing out and turns the Switch's correction back on
+- **No more stepping back in a swing.** Up to 2.5 the paddle was shown a bit ahead of your hand, by a different amount every time. In recordings it stepped back in one
+  of 27 samples of a fast swing, by 4 degrees, at worst over 11. B shows where your hand was measured, and that's it
+- **Less sway.** In a calm hand the paddle turned by itself, 0.4 to 1.1 degrees a second and at worst 3. With B it's 0.3 to 0.4, at worst 0.7. Corrections hide inside your
+  own movement
+- **Down really recentres (B).** With the pointer on the screen it used to go back to the old middle, drift included
+- **It records.** Both games write what your Joy-Cons and the paddle do to `motion-log`, 64 MB at most, oldest gone first. `record_mb 0` turns it off.
+  `tools/motion_report.py` reads it and compares A and B
+- **Closing a game:** some threads never gave their memory back to the homebrew menu, and 2.5's fix for that never worked because of a wrong size. That fits "An error has
+  occurred". `last_exit.txt` now gets a line for every step
+- **Tennis (from 2.5, with B):** the pull is taken 3 cm further out, so fewer swings are missed. `sensor_ahead` changes it
+
+**Not proven on a Switch yet:** all numbers come from replaying older recordings. B doesn't make "forward" creep less than 2.4's filter does in the same mode, only the Switch's correction can
+do that, and whether it does is what the test is for.
 
 ## Version 2.4, both games
 
@@ -17,7 +40,6 @@ The one where "forward" is supposed to stay forward. There was no 2.3, everythin
 - **Less tilt after big swings:** from 5.0 to 3.0 degrees in the worst recording. In the other two it stayed the same
 - **Wii Sports:** splitting or joining a pair doesn't mess up the left Joy-Con's level any more
 - **`motion.txt`** now shows how often you recentred, how far off "forward" was, and each Joy-Con's drift
-- **New name:** WuhuMotion NX is now MotionIsland NX. `Build-WuhuMotion.cmd` became `Build-MotionIsland.cmd`, and the Lab writes to `/switch/motionisland-lab`
 - **Tried and thrown out:** guessing drift from how you stand. It didn't work in every session
 
 **Not proven yet:** these numbers come from replaying recordings. The drift fix can't be tested that way, because the recordings used the old mode. It feels good on a real
@@ -151,9 +173,9 @@ Measured in simulations and in the PC test build; feel still has to be confirmed
 - **Pointer** is shown 25 ms ahead (16 in 1.6; `pointer_ahead`)
 - **Several players**: tested that players do not influence each other, wherever they stand
 - **Removed**: the sensor bar mode of 1.6. On a real Switch it lagged. The settings `sensor_bar`, `bar_*` and `ir_*` are ignored
-- WuhuMotion Lab shows whether a Joy-Con counts as lying still; its camera page is gone
+- MotionIsland Lab shows whether a Joy-Con counts as lying still; its camera page is gone
 
-## Version 1.6, both games: WuhuMotion NX
+## Version 1.6, both games
 
 **Motion**
 - New orientation filter: an error-state Kalman filter for attitude, gyro drift, accelerometer offset and hand velocity. Simulated,
@@ -174,10 +196,10 @@ Measured in simulations and in the PC test build; feel still has to be confirmed
   falls back to the gyro. Off by default. Simulated only
 
 **Tools**
-- WuhuMotion Lab, a test program for the Switch: sensor health, drift of the system's three modes, its fusion beside ours, the camera's
+- MotionIsland Lab, a test program for the Switch: sensor health, drift of the system's three modes, its fusion beside ours, the camera's
   picture, recording to CSV
 - `tools/motion-bench`: the simulations, with Madgwick, Mahony, Fusion and GamepadMotionHelpers for comparison
-- `Build-WuhuMotion.cmd`: drop a disc image on it to build both games and the launcher
+- `Build-MotionIsland.cmd`: drop a disc image on it to build both games and the launcher
 - The update check looks at this project's version
 
 **Speed, picture, sound, stability**
@@ -259,22 +281,3 @@ confirmed on a console.
   once a frame, not once a piece. PC.
 - **Pauses of 1 to 6 seconds** on the first visit to a sport: the shaders recorded on a console are included.
 - **Memory**: command memory that deko3d 0.5.0 lost every frame (about 15 MiB a minute) is used again.
-
-## Version 1.1
-
-The source for 1.1 is in this repository. The web installer still builds 1.0 until its parts are rebuilt.
-
-**Faster:**
-- The GPU compresses colour and depth buffers (perf.cfg `dk_compress 3`), which saves memory bandwidth in every frame.
-- The 2,000 functions that run most are placed side by side in the program (`work/pgo/*.order.ld`, made from profiles
-  recorded on the console). This means fewer cache and memory-page misses. It changes layout only, not behaviour.
-- Resort: vertex data is no longer hashed twice per frame when it fits in memory, and one GPU cache pass is skipped
-  (`dk_pass_l2 0`).
-- Handheld: the games use Nintendo's own 460.8 MHz handheld GPU profile, the one Nintendo gives other games, in place
-  of 307.2 MHz. CPU and memory clocks are not touched. Turn it off with `gpu_handheld_460 0` in perf.cfg.
-- perf.cfg `logging 0` (Resort) turns off perf.txt and kartpad-runtime.log.
-
-**Fixed:**
-- Swordplay's Speed Slice no longer closes after about a minute.
-- Wii Sports motion: gyro drift is learnt only while the Joy-Con lies still. Slow aiming, such as with a bow or the
-  pointer, is no longer cancelled out as drift.

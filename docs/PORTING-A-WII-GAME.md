@@ -149,20 +149,14 @@ a patch that silently does not apply costs days.
 | `source/tooling/winpatch.py` | `patch` in Python |
 | `source/*/scripts/xmatch.py`, `rekey.py`, `analyze.py` | Finding SDK functions in a new game |
 | `launcher/` | A launcher that chains to other NROs, with a PC preview |
-| `docs/install/`, `web/` | Letting people build from their own disc, inside a web page |
+| `web/build_pc.py` | Letting people build from their own disc, on their own PC |
 
 ## 10. Give people a builder
 
-Do not host NROs: they have translated game code in them. Build them in the player's browser instead. The page in
-`docs/install` reads the player's own disc, translates and compiles the games with WebAssembly builds of the translator and
-of clang, links them with libraries that were compiled beforehand, and writes a folder for the SD card. Nothing is uploaded
-and the player installs nothing. [web/README.md](../web/README.md) has the recipe and what to change for another game.
+Do not host NROs: they have translated game code in them. Let the player build them instead. `web/build_pc.py` reads the player's own disc, gets the tools from
+their own pages, builds both games and writes a folder for the SD card. Nothing is uploaded. For another game, change `DISC_ID`, `GAMES` and `targets()` at its top.
 
-Compare the page's results with your PC build before you publish: the data files must be identical, and so must the machine
-code of a few large files.
-
-Test with a real folder in a normal Chrome or Edge too. There they refuse some file names, `.cfg` among them, which the browser's
-own storage accepts. Such files get `.txt` added by the page, and the game takes it off at its next start.
+Compare its result with your own build before you publish: the data files must be identical, and so must the translated code.
 
 ## A prompt to start the next port
 

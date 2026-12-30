@@ -1,16 +1,15 @@
 <div align="center">
 
-<a href="https://www.steamgriddb.com/icon/112356"><img src="docs/images/icon.png" alt="Wii Sports icon, white sports symbols on blue" width="170"></a>
-
-# MotionIsland NX
+<picture>
+<source media="(max-width: 640px)" srcset="docs/images/manual-cover-mobile.webp">
+<img src="docs/images/manual-cover.webp" alt="MotionIsland NX, an unofficial fan project: Wii Sports and Resort on Nintendo Switch" width="1000">
+</picture>
 
 **Wii Sports** and **Wii Sports Resort**, running natively on your **Nintendo Switch**.<br>
 Real motion controls, rebuilt for Joy-Cons.<br>
 <sub>An unofficial fan project, not made by Nintendo</sub>
 
 [![Download](https://img.shields.io/badge/Download-latest%20release-E60012?style=for-the-badge)](https://github.com/ArcaneTech55/MotionIsland-NX/releases/latest) [![Install](https://img.shields.io/badge/How%20to-install-00A8D6?style=for-the-badge)](#install) [![Controls](https://img.shields.io/badge/See%20the-controls-2EA043?style=for-the-badge)](#controls) [![Fixes](https://img.shields.io/badge/Read%20the-code%20fixes-F28C28?style=for-the-badge)](docs/FIXES.md)
-
-<img src="docs/images/game-watermelon.jpg" alt="Two players slicing a watermelon in Speed Slice" width="860">
 
 </div>
 
@@ -40,7 +39,12 @@ Real motion controls, rebuilt for Joy-Cons.<br>
 
 ## Install
 
-<img src="docs/images/dock.jpg" alt="A Switch in its dock with a green and a pink Joy-Con" width="400" align="right">
+<p align="center">
+<picture>
+<source media="(max-width: 640px)" srcset="docs/images/manual-setup-mobile.webp">
+<img src="docs/images/manual-setup.webp" alt="1. Make an image of your own American disc. 2. Drag it onto Build-MotionIsland.cmd. 3. Copy the switch folder from sd-card to your SD card. 4. Hold R, start any game and pick yours in the homebrew menu." width="860">
+</picture>
+</p>
 
 **You need**
 - A Switch that runs **homebrew**
@@ -60,24 +64,34 @@ Real motion controls, rebuilt for Joy-Cons.<br>
 
 ## Controls
 
-<p align="center"><img src="docs/images/joycons.jpg" alt="A blue and a red Joy-Con in their grip on a wooden table" width="600"></p>
+<p align="center">
+<picture>
+<source media="(max-width: 640px)" srcset="docs/images/manual-buttons-mobile.webp">
+<img src="docs/images/manual-buttons.webp" alt="Right Joy-Con: ZR is B, + is +, X is 1, A is A, B is minus, Y is 2, click the stick to recenter. Left Joy-Con: ZL is Z, L is C, minus is minus, the stick is the Control Stick, the arrows are the Control Pad." width="860">
+</picture>
+</p>
+
+<p align="center">
+<picture>
+<source media="(max-width: 640px)" srcset="docs/images/manual-help-mobile.webp">
+<img src="docs/images/manual-help.webp" alt="Recenter: point at the middle of the screen and click the stick. Drift: lay both Joy-Cons on a table for three seconds. Split or join a pair: hold SL and SR for one second. Players menu: hold plus, or minus on a left Joy-Con." width="860">
+</picture>
+</p>
 
 | You want | Do this |
 |---|---|
-| **Recentre pointer and direction** | Click the stick, pointing at the middle of the screen |
-| **Measure the gyro's drift** | Lay the Joy-Con on a table for two seconds |
+| **Recenter pointer and direction** | Click the stick, pointing at the middle of the screen |
+| **Measure the gyro's drift** | Lay the Joy-Con on a table for three seconds |
 | **Remote and Nunchuk for one player** | Nothing! A right and a left Joy-Con find each other |
 | **One Joy-Con for each of two players** | Hold SL and SR for a second. Do it again to join them back together |
 | **Players, buttons, pointer speed** | Hold + for 1.5 s (with one Joy-Con: press a stick, then hold + or - for 1.5 s) |
-
-<p align="center"><img src="docs/images/joycon-side.jpg" alt="A purple and an orange Joy-Con from the side, with their SL and SR buttons" width="460"><br><sub><b>SL</b> and <b>SR</b> are on the side of each Joy-Con</sub></p>
 
 | Wii Remote | Right Joy-Con | Left Joy-Con |
 |---|---|---|
 | A | A | Right |
 | B | ZR | ZL |
 | 1 / 2 | X / Y | Up / Left |
-| + / - | + / B | SL / - |
+| + / - | + / B | - / SL |
 
 Hold a Joy-Con like a Wii Remote: rail to the side, top edge to the TV.
 
@@ -90,7 +104,10 @@ Want to tweak it? Put these into `controls.cfg` in the game's folder:
 | `pointer_yaw`, `pointer_pitch` | 20, 14 | Degrees from the middle to the edge of the screen |
 | `pointer_ahead` | 8 | Milliseconds the pointer is shown ahead, 0 to 40 |
 | `players_menu` | 0 | 1 opens the players menu at every start, as up to 1.7 |
-| `gyro_zero_drift` | 0 | The system's own drift correction: 0 loose, 1 standard (up to 2.2), 2 tight |
+| `sensor_ahead` | 3 | Tennis: how far out it feels your swing, in cm, 0 to 10. More catches softer swings, but also your wind-up. 0 is 2.4 |
+| `motion_b` | 1 | Which motion you start with: 1 is the new one, 0 is 2.4's. Hold the stick in for a second to change while playing |
+| `record_mb` | 64 | How much space the motion recordings may take, in MB. 0 records nothing |
+| `gyro_zero_drift` | -1 | The system's own drift correction: 0 loose, 1 standard, 2 tight. -1 picks the right one for the motion you use |
 
 ## How it works
 
@@ -136,9 +153,10 @@ Here's the memory leak. It cleared the buffer but only gave back the newest bloc
 
 ## Good to know
 
-- **You'll still recentre now and then.** A gyro can't see your TV. Just click the stick
+- **You'll still recenter now and then.** A gyro can't see your TV. Just click the stick
 - **American disc only** (`SP2E01`), with Joy-Cons or a Pro Controller
 - **Weak jabs in Boxing don't count.** That's the game, a real Wii Remote has the same problem
+- **3.0's motion fix is new**, in both games, and not proven on a real Switch yet. If you like 2.4's motion better, hold the stick in for a second and you have it back
 - **2.4 feels good on a real Switch**, but nobody has measured its drift there yet. [Want to help test?](docs/HARDWARE-TESTS.md)
 
 ## For developers
@@ -185,13 +203,9 @@ broken Miis were the same bug in every sport.
 | [ChanseyIsTheBest](https://github.com/ChanseyIsTheBest/renut_nx_ultimate_base), [Guto Recomp](https://github.com/gerisson1996/gow-collection-nx) | Guides and ideas |
 | Dolphin, Nunito | Replacement fonts, typeface |
 
-Icon: [Wii Sports icon](https://www.steamgriddb.com/icon/112356) by **SynergyPS3** on SteamGridDB.
+Graphics: drawn for this project. The Joy-Cons are based on a [public domain drawing](https://commons.wikimedia.org/wiki/File:Nintendo_Switch_Joy-Con_illustration.svg) by 0 Noctis 0.
 
 Game pictures: screenshots of this project, Speed Slice on a real Switch and Showdown in the PC test build. The games and their art belong to Nintendo.
-
-Photos: Joy-Cons in their grip from [rawpixel](https://www.rawpixel.com/image/6113825/photo-image-background-aesthetic-public-domain) (CC0),
-[Switch in its dock](https://commons.wikimedia.org/w/index.php?curid=128196663) by bfishadow ([CC BY 2.0](https://creativecommons.org/licenses/by/2.0/), cropped),
-[Joy-Cons from the side](https://commons.wikimedia.org/w/index.php?curid=159530182) by ShyAndroid (CC0).
 
 ## Licence
 
