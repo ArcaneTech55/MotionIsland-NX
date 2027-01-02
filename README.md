@@ -7,7 +7,7 @@
 
 **Wii Sports** and **Wii Sports Resort**, running natively on your **Nintendo Switch**.<br>
 Real motion controls, rebuilt for Joy-Cons.<br>
-<sub>An unofficial fan project, not made by Nintendo</sub>
+<sub>By mochi. An unofficial fan project, not made by Nintendo</sub>
 
 [![Download](https://img.shields.io/badge/Download-latest%20release-E60012?style=for-the-badge)](https://github.com/ArcaneTech55/MotionIsland-NX/releases/latest) [![Install](https://img.shields.io/badge/How%20to-install-00A8D6?style=for-the-badge)](#install) [![Controls](https://img.shields.io/badge/See%20the-controls-2EA043?style=for-the-badge)](#controls) [![Fixes](https://img.shields.io/badge/Read%20the-code%20fixes-F28C28?style=for-the-badge)](docs/FIXES.md)
 
@@ -105,7 +105,8 @@ Want to tweak it? Put these into `controls.cfg` in the game's folder:
 | `pointer_ahead` | 8 | Milliseconds the pointer is shown ahead, 0 to 40 |
 | `players_menu` | 0 | 1 opens the players menu at every start, as up to 1.7 |
 | `sensor_ahead` | 3 | Tennis: how far out it feels your swing, in cm, 0 to 10. More catches softer swings, but also your wind-up. 0 is 2.4 |
-| `motion_b` | 1 | Which motion you start with: 1 is the new one, 0 is 2.4's. Hold the stick in for a second to change while playing |
+| `motion_b` | 1 | Which motion you play with: 1 is the new one, 0 is 2.4's |
+| `motion_switch` | 0 | 1 lets you change between the two while playing: hold the stick in for a second |
 | `record_mb` | 64 | How much space the motion recordings may take, in MB. 0 records nothing |
 | `gyro_zero_drift` | -1 | The system's own drift correction: 0 loose, 1 standard, 2 tight. -1 picks the right one for the motion you use |
 
@@ -156,7 +157,7 @@ Here's the memory leak. It cleared the buffer but only gave back the newest bloc
 - **You'll still recenter now and then.** A gyro can't see your TV. Just click the stick
 - **American disc only** (`SP2E01`), with Joy-Cons or a Pro Controller
 - **Weak jabs in Boxing don't count.** That's the game, a real Wii Remote has the same problem
-- **3.0's motion fix is new**, in both games, and not proven on a real Switch yet. If you like 2.4's motion better, hold the stick in for a second and you have it back
+- **3.0's motion fix is new**, in both games, and not proven on a real Switch yet. If you like 2.4's motion better, put `motion_b 0` into `controls.cfg`
 - **2.4 feels good on a real Switch**, but nobody has measured its drift there yet. [Want to help test?](docs/HARDWARE-TESTS.md)
 
 ## For developers

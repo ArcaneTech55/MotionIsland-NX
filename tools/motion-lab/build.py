@@ -43,7 +43,7 @@ def main():
         subprocess.run([str(link), f"-specs={(dkp / 'libnx/switch.specs').as_posix()}", *arch, "-o", str(elf), str(obj),
                         f"-L{(dkp / 'libnx/lib').as_posix()}", "-lnx", "-lm"], check=True, env=env)
         bin_ = dkp / "tools/bin"
-        subprocess.run([str(bin_ / f"nacptool{exe}"), "--create", "MotionIsland Lab", "MotionIsland NX", VERSION, str(nacp)], check=True)
+        subprocess.run([str(bin_ / f"nacptool{exe}"), "--create", "MotionIsland Lab", "mochi", VERSION, str(nacp)], check=True)
         icon = dkp / "libnx/default_icon.jpg"
         subprocess.run([str(bin_ / f"elf2nro{exe}"), str(elf), str(out), f"--nacp={nacp}", *([f"--icon={icon}"] if icon.is_file() else [])], check=True)
     print(f"{out}: {out.stat().st_size} bytes")

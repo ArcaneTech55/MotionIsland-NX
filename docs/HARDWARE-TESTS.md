@@ -9,7 +9,7 @@ A PC can't tell me how it feels, only a real Switch can. Got ten minutes? Pick a
 First: System Settings > Controllers and Sensors > Calibrate Motion Controls, for both Joy-Cons, on a flat table.
 
 - [ ] **Table Tennis with B.** That's what it starts with. Play five minutes. Does the paddle stay still when you do? Does it follow slow and fast swings?
-- [ ] **Same with A.** Hold the stick in for a second until it says "motion A (2.4)". Five more minutes. Which one is better, and at what?
+- [ ] **Same with A.** Put `motion_switch 1` into `controls.cfg`, then hold the stick in for a second until it says "motion A (2.4)". Five more minutes. Which one is better, and at what?
 - [ ] **Does "forward" stay put?** Count how often you have to click the stick or press Down, once with A and once with B
 - [ ] **Do nothing.** Hold the paddle at the TV for 30 seconds, then lay the Joy-Con down for 30 seconds. With both
 - [ ] **Close the game** a few times, from its menu and from HOME. Any error?

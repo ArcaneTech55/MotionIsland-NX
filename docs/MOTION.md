@@ -16,7 +16,7 @@ Joy-Con ──► sensor thread (every 4 ms) ──► ring buffer ──► onc
 
 ## Two motions
 
-Hold the stick in for a second to change between them. `motion_engine.h` runs both all the time and makes sure nothing jumps.
+The games use B. A is off unless you ask for it: `motion_b 0` plays with A, and with `motion_switch 1` you hold the stick in for a second to change between them. `motion_engine.h` runs both all the time and makes sure nothing jumps.
 
 - **B, the new one** (`motion_direct.h`): the gyro turns the paddle, gravity keeps it level, the Switch takes care of the drift. No smoothing, no guessing ahead. Gravity
   only corrects while your hand moves, so you never see it

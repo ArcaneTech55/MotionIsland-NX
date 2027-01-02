@@ -4,12 +4,20 @@ Every version of MotionIsland NX, newest first.
 "PC" and "simulated" mean measured in the PC test build or in simulation. Unless a line says otherwise, nothing here has been
 confirmed by measurements on a console.
 
+## Version 3.0.1, both games
+
+- **2.4's motion is off now.** I didn't like it, so the new motion is what you get. Holding the stick in just recentres, so you can't land on the old one by accident
+- Want to compare anyway? Put `motion_switch 1` into `controls.cfg`, then holding the stick in for a second changes between them
+- **First numbers from a real Switch:** 6 minutes of Resort with the new motion. The paddle never stepped back in 2,006 samples of fast swings, and no Joy-Con report got lost.
+  *Wii Sports* hasn't been recorded yet
+- **Still open:** closing Resort in that session didn't stop the graphics cleanly
+
 ## Version 3.0, both games: the motion fix
 
 2.5 was a test build that never came out, and it felt worse than 2.4. This one goes back to simple. It isn't one trick: the drift, the paddle,
 the swings, recentring and closing the game all changed.
 
-- **Two motions to compare while you play.** Hold the stick in for a second: A is exactly 2.4's motion, B is the new one. Every player has their own, and
+- **Two motions to compare while you play** (since 3.0.1 only with `motion_switch 1`). Hold the stick in for a second: A is exactly 2.4's motion, B is the new one. Every player has their own, and
   the paddle doesn't jump when you change. `motion_b 0` in `controls.cfg` starts with A
 - **B lets the Switch fix the drift.** Up to 2.2 the Switch's own correction was on. 2.4 turned it off to measure the drift itself, but in real sessions that measuring
   never happened. 2.5 guessed it from your hand, and in replays that guess was worse than no guess. B throws that guessing out and turns the Switch's correction back on
